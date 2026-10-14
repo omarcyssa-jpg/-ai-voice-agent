@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Organization Settings — Afiya Clinics | AI Voice Agent</title>
+  <meta name="description" content="Afiya Clinics Organization, Clinic Hours, and Escalation Settings">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="app-body">
+
+  <div class="app-layout">
+
+    <aside class="app-sidebar" id="appSidebar">
+      <div class="sidebar-header">
+        <div class="afiya-sidebar-brand">
+          <img src="assets/logo.png" alt="Afiya Clinics" class="afiya-logo-img">
+          <div class="brand-titles">
+            <span class="brand-text">AI VOICE AGENT</span>
+            <span class="org-subname">AFIYA CLINICS</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="clinic-workspace-badge">
+        <span class="workspace-label">Clinic workspace</span>
+        <strong class="workspace-name">Riyadh branch · Administration</strong>
+      </div>
+
+      <nav class="sidebar-nav">
+
+        <a href="dashboard.html" class="nav-item-styled">
+          <div class="nav-item-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            </svg>
+          </div>
+          <div class="nav-item-text">
+            <span class="nav-main-title">Overview</span>
+            <span class="nav-sub-title">Overview</span>
+          </div>
+        </a>
+
+        <a href="tasks.html" class="nav-item-styled">
+          <div class="nav-item-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path>
+              <rect x="9" y="3" width="6" height="4" rx="1"></rect>
+              <path d="M9 12h6m-6 4h4"></path>
+            </svg>
+          </div>
+          <div class="nav-item-text">
+            <span class="nav-main-title">Tasks</span>
+            <span class="nav-sub-title">Tasks</span>
+          </div>
+        </a>
+
+        <a href="knowledge.html" class="nav-item-styled">
+          <div class="nav-item-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+          </div>
+          <div class="nav-item-text">
+            <span class="nav-main-title">Knowledge Base</span>
+            <span class="nav-sub-title">Knowledge Base</span>
+          </div>
+        </a>
+
+        <a href="organization.html" class="nav-item-styled active">
+          <div class="nav-item-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </div>
+          <div class="nav-item-text">
+            <span class="nav-main-title">Settings</span>
+            <span class="nav-sub-title">Settings</span>
+          </div>
+        </a>
+      </nav>
+
+      <div class="sidebar-security-box">
+        <div class="sec-box-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D7C66" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <polyline points="9 12 11 14 15 10"/>
+          </svg>
+        </div>
+        <strong class="sec-box-title">Patient data is secure</strong>
+        <p class="sec-box-desc">Limited access and secure storage according to data protection standards.</p>
+      </div>
+
+      <div class="sidebar-signout-row">
+        <a href="index.html" class="signout-link-exact">
+          <div class="signout-text">
+            <strong>Sign out</strong>
+            <span>Sign out</span>
+          </div>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+        </a>
+      </div>
+    </aside>
+
+    <main class="app-main">
+
+      <header class="app-header-exact">
+        <div class="header-user-section">
+          <div class="user-avatar-exact">NS</div>
+          <div class="user-details-exact">
+            <span class="user-name-exact">Noura Al-Salem</span>
+            <span class="user-role-exact">Clinic administrator</span>
+          </div>
+          <button class="user-dropdown-btn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <div class="header-right-exact">
+          <div class="lang-switch-pill header-lang">
+            <button type="button" class="lang-btn active">English</button>
+            <button type="button" class="lang-btn">العربية</button>
+          </div>
+
+          <div class="header-notification-wrapper">
+            <button class="header-bell-btn" title="Notifications" aria-label="Notifications">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span class="bell-indicator-dot"></span>
+            </button>
+          </div>
+
+          <span class="header-brand-link">Afiya admin dashboard</span>
+        </div>
+      </header>
+
+      <div class="page-content-exact">
+
+        <div class="org-head-title-row">
+          <span class="breadcrumb-mini">Riyadh branch · Organization</span>
+          <h1 class="overview-heading" style="text-align: right;">Organization settings</h1>
+          <p class="overview-subtext" style="text-align: right;">Clinic data, assistant messages, and direct contact paths.</p>
+        </div>
+
+        <div class="sub-nav-tabs">
+          <a href="privacy.html" class="sub-tab">Privacy & permissions</a>
+          <a href="voice.html" class="sub-tab">AI Voice & Dialect</a>
+          <a href="organization.html" class="sub-tab active">Clinic data</a>
+          <a href="knowledge.html" class="sub-tab">FAQs</a>
+        </div>
+
+        <div class="org-two-col-grid">
+
+          <div class="org-col">
+
+            <div class="settings-card-exact">
+              <div class="card-head-row">
+                <div>
+                  <h3 class="card-title-exact">Opening hours</h3>
+                  <p class="card-desc-exact">Opening hours · Asia/Riyadh (UTC+3)</p>
+                  <span class="card-note-exact" id="hoursSummaryHeadline">Saturday to Thursday, 9 AM to 9 PM. Friday is closed.</span>
+                </div>
+                <div class="card-head-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D7C66" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="hours-quick-bar">
+                <button type="button" class="btn-hours-action" id="btnCopyWeekdays" title="Apply Saturday opening & closing hours to Sunday through Thursday">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  Copy Saturday to Sun–Thu
+                </button>
+                <button type="button" class="btn-hours-action" id="btnResetDefaults" title="Restore default clinic hours (9 AM to 9 PM, Fri closed)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+                  Standard hours (9 AM – 9 PM)
+                </button>
+              </div>
+
+              <div class="hours-table-wrap">
+                <div class="hours-header-row">
+                  <span>Close</span>
+                  <span>Open</span>
+                  <span>Day / Status</span>
+                </div>
+
+                <div id="daysListContainer">
+
+                </div>
+              </div>
+
+              <div class="hours-footnote" id="hoursFootnoteText">Saturday–Thursday, 9 AM–9 PM. Closed on Fridays.</div>
+            </div>
+
+            <div class="settings-card-exact">
+              <div class="card-head-row">
+                <div>
+                  <h3 class="card-title-exact">Escalation phone numbers</h3>
+                  <p class="card-desc-exact">Escalation phone numbers</p>
+                </div>
+                <div class="card-head-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D7C66" stroke-width="2">
+                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">Primary reception number</label>
+                <input type="text" id="primaryPhoneInput" class="form-input-exact" value="011 234 5678">
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">Backup phone number (optional)</label>
+                <input type="text" id="backupPhoneInput" class="form-input-exact" placeholder="Add a backup contact number">
+              </div>
+
+              <div class="hours-footnote">Used when "Request direct contact" is selected. Do not use for medical emergencies.</div>
+            </div>
+
+            <div class="form-footer-actions">
+              <button type="button" class="btn btn-outline" id="btnCancelOrg">Cancel</button>
+              <button type="button" class="btn btn-primary" id="btnSaveOrg">Save changes ✓</button>
+            </div>
+
+          </div>
+
+          <div class="org-col">
+
+            <div class="settings-card-exact">
+              <div class="card-head-row">
+                <div>
+                  <h3 class="card-title-exact">Welcome message</h3>
+                  <p class="card-desc-exact">Welcome message</p>
+                </div>
+                <div class="card-head-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D7C66" stroke-width="2">
+                    <path d="M12 2v20M17 5v14M7 8v8M2 11v2M22 11v2"/>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">English - Default language</label>
+                <textarea id="welcomeEnText" class="form-input-exact" rows="3">Hello, I'm Afiya's assistant. How can I help you today?</textarea>
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">Arabic fallback</label>
+                <textarea id="welcomeArText" class="form-input-exact" rows="3" dir="rtl">أهلاً بك في عيادات عافية، معك المساعد الصوتي. كيف أقدر أساعدك اليوم؟</textarea>
+              </div>
+
+              <div class="hours-footnote">Appears at the start of every new conversation with the voice assistant.</div>
+            </div>
+
+            <div class="settings-card-exact">
+              <div class="card-head-row">
+                <div>
+                  <h3 class="card-title-exact">Medical-emergency message</h3>
+                  <p class="card-desc-exact">Medical-emergency message</p>
+                </div>
+                <div class="card-head-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0D7C66" stroke-width="2">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="emergency-banner-styled">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D97706" stroke-width="2">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span>The assistant is for administrative services only. Direct medical emergencies to emergency services, not to clinic reception.</span>
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">English</label>
+                <textarea id="emergencyEnText" class="form-input-exact" rows="3">For a medical emergency, contact local emergency services immediately or go to the nearest emergency department. This assistant does not provide diagnosis or treatment.</textarea>
+              </div>
+
+              <div class="form-group-exact">
+                <label class="form-label-exact">Arabic fallback</label>
+                <textarea id="emergencyArText" class="form-input-exact" rows="3" dir="rtl">في الحالات الطارئة، يرجى الاتصال بالإسعاف فوراً أو التوجه لأقرب طوارئ. المساعد الصوتي مخصص للخدمات الإدارية وحجز المواعيد فقط ولا يقدم تشخيصاً طبياً.</textarea>
+              </div>
+
+              <div class="hours-footnote" style="text-align: right;">Review messages and phone numbers before saving changes.</div>
+            </div>
+
+          </div>
+
+        </div>
+
+      </div>
+    </main>
+
+  </div>
+
+  <div class="qa-toast" id="orgToast" style="display: none;">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"></polyline>
+    </svg>
+    <span id="orgToastMessage">Settings saved successfully</span>
+  </div>
+
+  <script>
+
+    const timeSlots = [
+      "06:00 AM", "06:30 AM", "07:00 AM", "07:30 AM", "08:00 AM", "08:30 AM",
+      "09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM",
+      "12:00 PM", "12:30 PM", "01:00 PM", "01:30 PM", "02:00 PM", "02:30 PM",
+      "03:00 PM", "03:30 PM", "04:00 PM", "04:30 PM", "05:00 PM", "05:30 PM",
+      "06:00 PM", "06:30 PM", "07:00 PM", "07:30 PM", "08:00 PM", "08:30 PM",
+      "09:00 PM", "09:30 PM", "10:00 PM", "10:30 PM", "11:00 PM", "11:30 PM"
+    ];
+
+    const defaultSchedule = [
+      { id: "sat", day: "Saturday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "sun", day: "Sunday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "mon", day: "Monday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "tue", day: "Tuesday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "wed", day: "Wednesday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "thu", day: "Thursday", open: "09:00 AM", close: "09:00 PM", isOpen: true },
+      { id: "fri", day: "Friday", open: "09:00 AM", close: "09:00 PM", isOpen: false }
+    ];
+
+    let currentSchedule = JSON.parse(localStorage.getItem('afiya_schedule')) || defaultSchedule;
+
+    const daysListContainer = document.getElementById('daysListContainer');
+    const hoursSummaryHeadline = document.getElementById('hoursSummaryHeadline');
+    const hoursFootnoteText = document.getElementById('hoursFootnoteText');
+    const orgToast = document.getElementById('orgToast');
+    const orgToastMessage = document.getElementById('orgToastMessage');
+
+    function showToast(msg) {
+      orgToastMessage.textContent = msg;
+      orgToast.style.display = 'flex';
+      setTimeout(() => {
+        orgToast.style.display = 'none';
+      }, 3000);
+    }
+
+    function renderDays() {
+      daysListContainer.innerHTML = currentSchedule.map((item, index) => {
+        const closeOptions = timeSlots.map(t => `<option value="${t}" ${t === item.close ? 'selected' : ''}>${t}</option>`).join('');
+        const openOptions = timeSlots.map(t => `<option value="${t}" ${t === item.open ? 'selected' : ''}>${t}</option>`).join('');
+
+        return `
+          <div class="hours-day-row ${item.isOpen ? '' : 'is-closed'}" data-index="${index}">
+            <select class="time-select close-select" data-type="close" data-index="${index}">
+              ${closeOptions}
+            </select>
+            <select class="time-select open-select" data-type="open" data-index="${index}">
+              ${openOptions}
+            </select>
+            <span class="closed-indicator">Closed</span>
+            <div class="day-toggle-cell">
+              <span>${item.day}</span>
+              <label class="toggle-switch">
+                <input type="checkbox" class="day-toggle-chk" data-index="${index}" ${item.isOpen ? 'checked' : ''}>
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      attachHoursEvents();
+      updateHoursSummary();
+    }
+
+    function attachHoursEvents() {
+
+      document.querySelectorAll('.day-toggle-chk').forEach(chk => {
+        chk.addEventListener('change', (e) => {
+          const index = parseInt(e.target.dataset.index, 10);
+          currentSchedule[index].isOpen = e.target.checked;
+          const row = document.querySelector(`.hours-day-row[data-index="${index}"]`);
+          if (row) {
+            row.classList.toggle('is-closed', !e.target.checked);
+          }
+          updateHoursSummary();
+        });
+      });
+
+      document.querySelectorAll('.time-select').forEach(sel => {
+        sel.addEventListener('change', (e) => {
+          const index = parseInt(e.target.dataset.index, 10);
+          const type = e.target.dataset.type;
+          currentSchedule[index][type] = e.target.value;
+          updateHoursSummary();
+        });
+      });
+    }
+
+    function updateHoursSummary() {
+      const openDays = currentSchedule.filter(d => d.isOpen);
+      if (openDays.length === 0) {
+        hoursSummaryHeadline.textContent = "Clinic is currently closed all days.";
+        hoursFootnoteText.textContent = "All days marked closed.";
+        return;
+      }
+      const sat = currentSchedule.find(d => d.id === 'sat');
+      const fri = currentSchedule.find(d => d.id === 'fri');
+      let text = `Saturday to Thursday, ${sat.open} to ${sat.close}.`;
+      if (!fri.isOpen) {
+        text += " Friday is closed.";
+      } else {
+        text += ` Friday open (${fri.open} to ${fri.close}).`;
+      }
+      hoursSummaryHeadline.textContent = text;
+      hoursFootnoteText.textContent = text;
+    }
+
+    document.getElementById('btnCopyWeekdays').addEventListener('click', () => {
+      const sat = currentSchedule[0];
+      for (let i = 1; i <= 5; i++) {
+        currentSchedule[i].open = sat.open;
+        currentSchedule[i].close = sat.close;
+        currentSchedule[i].isOpen = sat.isOpen;
+      }
+      renderDays();
+      showToast("Saturday hours copied to Sunday–Thursday!");
+    });
+
+    document.getElementById('btnResetDefaults').addEventListener('click', () => {
+      currentSchedule = JSON.parse(JSON.stringify(defaultSchedule));
+      renderDays();
+      showToast("Reset to standard hours (9 AM - 9 PM)!");
+    });
+
+    document.getElementById('btnSaveOrg').addEventListener('click', () => {
+      localStorage.setItem('afiya_schedule', JSON.stringify(currentSchedule));
+      localStorage.setItem('afiya_primary_phone', document.getElementById('primaryPhoneInput').value);
+      localStorage.setItem('afiya_backup_phone', document.getElementById('backupPhoneInput').value);
+      showToast("Opening hours and organization settings saved successfully!");
+    });
+
+    document.getElementById('btnCancelOrg').addEventListener('click', () => {
+      currentSchedule = JSON.parse(localStorage.getItem('afiya_schedule')) || defaultSchedule;
+      renderDays();
+      showToast("Changes cancelled");
+    });
+
+    renderDays();
+  </script>
+</body>
+</html>
