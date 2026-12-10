@@ -1,14 +1,35 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { LanguageProvider } from './context/LanguageContext.jsx';
 import { TaskProvider } from './context/TaskContext.jsx';
 import { authService } from './services/supabase.js';
 import ClientVoiceAgent from './pages/ClientVoiceAgent.jsx';
-import Login from './pages/Login.jsx';
-import Dashboard from './pages/Dashboard.jsx';
-import Knowledge from './pages/Knowledge.jsx';
-import Organization from './pages/Organization.jsx';
-import Privacy from './pages/Privacy.jsx';
-import VoiceDialect from './pages/VoiceDialect.jsx';
+
+const Login = lazy(() => import('./pages/Login.jsx'));
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+const Knowledge = lazy(() => import('./pages/Knowledge.jsx'));
+const Organization = lazy(() => import('./pages/Organization.jsx'));
+const Privacy = lazy(() => import('./pages/Privacy.jsx'));
+const VoiceDialect = lazy(() => import('./pages/VoiceDialect.jsx'));
+
+function RouteLoader() {
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: '#F8FAFC',
+        color: '#0D7C66',
+        fontFamily: 'Cairo, Inter, sans-serif',
+        fontWeight: 700,
+        fontSize: '15px',
+      }}
+    >
+      جاري التحميل...
+    </div>
+  );
+}
 
 export default function App() {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname || '/');
@@ -61,7 +82,7 @@ export default function App() {
     <LanguageProvider>
       <TaskProvider>
         <div className="afiya-app-root">
-          {renderView()}
+          <Suspense fallback={<RouteLoader />}>{renderView()}</Suspense>
         </div>
       </TaskProvider>
     </LanguageProvider>

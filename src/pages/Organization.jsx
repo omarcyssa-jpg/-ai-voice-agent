@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import AdminSidebar from '../components/AdminSidebar';
 import AdminHeader from '../components/AdminHeader';
-import { clinicSettingsService } from '../services/supabase';
+import { clinicSettingsService, scheduleService, doctorService, clinicService } from '../services/supabase';
 
 const timeSlots = [
   '06:00 AM', '06:30 AM', '07:00 AM', '07:30 AM', '08:00 AM', '08:30 AM',
@@ -51,6 +51,16 @@ export default function Organization({ onNavigate }) {
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
   const toastTimer = useRef(null);
+
+  const [activeTab, setActiveTab] = useState('settings');
+  const [doctors, setDoctors] = useState([]);
+  const [clinics, setClinics] = useState([]);
+  const [docFilter, setDocFilter] = useState('All');
+  const [showAddDoctorModal, setShowAddDoctorModal] = useState(false);
+  const [newDocName, setNewDocName] = useState('');
+  const [newDocNameEn, setNewDocNameEn] = useState('');
+  const [newDocTitle, setNewDocTitle] = useState('طبيب أخصائي');
+  const [newDocSpecialty, setNewDocSpecialty] = useState('Dental');
 
   useEffect(() => {
     document.title = isAr
@@ -109,9 +119,76 @@ export default function Organization({ onNavigate }) {
     }
   }, [isAr]);
 
+  const fetchDoctors = useCallback(async () => {
+    try {
+      const docRes = await doctorService.getAllDoctors();
+      if (docRes.success && Array.isArray(docRes.data)) {
+        setDoctors(docRes.data);
+      }
+      const clinRes = await clinicService.getClinics();
+      if (clinRes.success && Array.isArray(clinRes.data)) {
+        setClinics(clinRes.data);
+      }
+    } catch (e) {
+      console.warn('Error fetching doctors/clinics:', e);
+    }
+  }, []);
+
   useEffect(() => {
     loadSettingsFromSupabase(false);
-  }, [loadSettingsFromSupabase]);
+    fetchDoctors();
+  }, [loadSettingsFromSupabase, fetchDoctors]);
+
+  const handleToggleDoctor = async (id, currentActive) => {
+    const res = await doctorService.toggleDoctorStatus(id, currentActive);
+    if (res.success) {
+      setDoctors((prev) => prev.map((d) => (d.id === id ? { ...d, is_active: !currentActive } : d)));
+      showToast(
+        isAr
+          ? (!currentActive ? 'تم تفعيل الطبيب واستقبال الحجوزات بنجاح' : 'تم إيقاف الطبيب مؤقتاً وحفظ سجلاته')
+          : (!currentActive ? 'Doctor activated for bookings' : 'Doctor paused (records preserved)')
+      );
+    } else {
+      showToast(isAr ? 'تعذر تحديث حالة الطبيب' : 'Failed to update doctor status');
+    }
+  };
+
+  const handleAddDoctor = async (e) => {
+    e.preventDefault();
+    if (!newDocName.trim()) {
+      showToast(isAr ? 'يرجى إدخال اسم الطبيب' : 'Please enter doctor name');
+      return;
+    }
+    const clinic = clinics.find((c) => c.specialty_code === newDocSpecialty) || clinics[0];
+    const res = await doctorService.addDoctor({
+      name: newDocName.trim(),
+      nameEn: newDocNameEn.trim() || newDocName.trim(),
+      title: newDocTitle.trim() || 'طبيب أخصائي',
+      titleEn: 'Specialist',
+      specialtyCode: newDocSpecialty,
+      specialtyAr:
+        clinic?.specialty_ar ||
+        (newDocSpecialty === 'Dental'
+          ? 'طب الأسنان'
+          : newDocSpecialty === 'Dermatology'
+          ? 'الجلدية والليزر'
+          : newDocSpecialty === 'Cardiology'
+          ? 'عيادة القلب'
+          : 'الطب العام'),
+      clinicId: clinic?.id || null,
+      isActive: true
+    });
+
+    if (res.success) {
+      showToast(isAr ? 'تمت إضافة الطبيب بنجاح' : 'Doctor added successfully');
+      setNewDocName('');
+      setNewDocNameEn('');
+      setShowAddDoctorModal(false);
+      fetchDoctors();
+    } else {
+      showToast(isAr ? 'فشلت إضافة الطبيب' : 'Failed to add doctor');
+    }
+  };
 
   const updateDay = (index, changes) => {
     setSchedule((prev) => prev.map((d, i) => (i === index ? { ...d, ...changes } : d)));
@@ -144,7 +221,7 @@ export default function Organization({ onNavigate }) {
       localStorage.setItem('afiya_emergency_en', emergencyEn);
       localStorage.setItem('afiya_emergency_ar', emergencyAr);
 
-      showToast(isAr ? 'جاري حفظ البيانات في قاعدة بيانات Supabase...' : 'Saving to Supabase...');
+      showToast(isAr ? 'جاري حفظ ومزامنة أوقات الدوام مع قاعدة البيانات...' : 'Saving to Supabase...');
 
       const payload = {
         clinicNameAr,
@@ -164,9 +241,9 @@ export default function Organization({ onNavigate }) {
 
       if (res.success) {
         setIsCloudSynced(true);
-        showToast(isAr ? 'تم حفظ ومزامنة إعدادات المنشأة وساعات العمل بنجاح!' : 'Clinic settings saved & synced to Supabase!');
+        showToast(isAr ? 'تم حفظ ومزامنة أوقات الدوام وإعدادات المنشأة في قاعدة البيانات بنجاح!' : 'Clinic settings & working hours saved to Supabase!');
       } else {
-        showToast(isAr ? 'تم الحفظ محلياً (تنبيه في مزامنة السحابة)' : 'Saved locally');
+        showToast(isAr ? 'تم الحفظ محلياً (حدث تنبيه في مزامنة السحابة)' : 'Saved locally (cloud notice)');
       }
     } catch (e) {
       console.error(e);
@@ -252,16 +329,41 @@ export default function Organization({ onNavigate }) {
           </div>
 
           <div className="sub-nav-tabs">
-            <a
-              href="/organization"
-              className="sub-tab active"
-              onClick={(e) => {
-                e.preventDefault();
-                onNavigate('/organization');
+            <button
+              type="button"
+              className={`sub-tab ${activeTab === 'settings' ? 'active' : ''}`}
+              onClick={() => setActiveTab('settings')}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit' }}
+            >
+              {isAr ? 'بيانات المنشأة والدوام' : 'Clinic Data & Hours'}
+            </button>
+            <button
+              type="button"
+              className={`sub-tab ${activeTab === 'doctors' ? 'active' : ''}`}
+              onClick={() => setActiveTab('doctors')}
+              style={{
+                background: 'none',
+                border: 'none',
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
             >
-              {isAr ? 'بيانات المنشأة والدوام' : 'Clinic Data'}
-            </a>
+              <span>{isAr ? 'إدارة الأطباء والعيادات' : 'Doctors & Clinics'}</span>
+              <span
+                style={{
+                  fontSize: '11px',
+                  padding: '1px 6px',
+                  borderRadius: '10px',
+                  background: activeTab === 'doctors' ? '#0D7C66' : '#E2E8F0',
+                  color: activeTab === 'doctors' ? '#fff' : '#475569'
+                }}
+              >
+                {doctors.length}
+              </span>
+            </button>
             <a
               href="/voice"
               className="sub-tab"
@@ -294,7 +396,8 @@ export default function Organization({ onNavigate }) {
             </a>
           </div>
 
-          <div className="org-two-col-grid">
+          {activeTab === 'settings' ? (
+            <div className="org-two-col-grid">
             <div className="org-col">
               {/* بطاقة بيانات المنشأة الأساسية */}
               <div className="settings-card-exact">
@@ -393,6 +496,7 @@ export default function Organization({ onNavigate }) {
                           className="time-select close-select"
                           value={item.close}
                           onChange={(e) => updateDay(index, { close: e.target.value })}
+                          disabled={!item.isOpen}
                         >
                           {timeSlots.map((t) => <option key={t} value={t}>{t}</option>)}
                         </select>
@@ -401,6 +505,7 @@ export default function Organization({ onNavigate }) {
                           className="time-select open-select"
                           value={item.open}
                           onChange={(e) => updateDay(index, { open: e.target.value })}
+                          disabled={!item.isOpen}
                         >
                           {timeSlots.map((t) => <option key={t} value={t}>{t}</option>)}
                         </select>
@@ -569,8 +674,297 @@ export default function Organization({ onNavigate }) {
               </div>
             </div>
           </div>
+          ) : (
+            <div className="doctors-management-panel" style={{ marginTop: '20px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <h3 style={{ fontSize: '18px', fontWeight: 700, margin: 0, color: '#0F172A' }}>
+                    {isAr ? 'أطباء وكوادر عيادات عافية' : 'Afiya Clinics Medical Staff'}
+                  </h3>
+                  <p style={{ fontSize: '13px', color: '#64748B', margin: '4px 0 0' }}>
+                    {isAr
+                      ? 'إدارة الأطباء المتاحين للحجز الصوتي وتوزيع المواعيد تلقائياً مع الحفاظ على سجلات الطبيب عند الإيقاف'
+                      : 'Manage doctors available for AI voice booking with soft-pause that preserves history'}
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowAddDoctorModal(true)}
+                    style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <span>+</span>
+                    <span>{isAr ? 'إضافة طبيب جديد' : 'Add New Doctor'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', overflowX: 'auto', paddingBottom: '4px' }}>
+                {[
+                  { key: 'All', labelAr: 'جميع العيادات', labelEn: 'All Clinics' },
+                  { key: 'Dental', labelAr: 'طب الأسنان', labelEn: 'Dental' },
+                  { key: 'Dermatology', labelAr: 'الجلدية والليزر', labelEn: 'Dermatology' },
+                  { key: 'General', labelAr: 'الطب العام', labelEn: 'General' },
+                  { key: 'Cardiology', labelAr: 'عيادة القلب', labelEn: 'Cardiology' }
+                ].map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setDocFilter(tab.key)}
+                    style={{
+                      padding: '6px 14px',
+                      borderRadius: '20px',
+                      border: '1px solid',
+                      borderColor: docFilter === tab.key ? '#0D7C66' : '#CBD5E1',
+                      background: docFilter === tab.key ? '#0D7C66' : '#FFFFFF',
+                      color: docFilter === tab.key ? '#FFFFFF' : '#475569',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {isAr ? tab.labelAr : tab.labelEn}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
+                {doctors
+                  .filter((d) => docFilter === 'All' || d.specialty_code?.toLowerCase() === docFilter.toLowerCase())
+                  .map((doc) => (
+                    <div
+                      key={doc.id}
+                      style={{
+                        background: '#FFFFFF',
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '12px',
+                        padding: '16px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                        opacity: doc.is_active ? 1 : 0.75
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px' }}>
+                          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                            <div
+                              style={{
+                                width: '42px',
+                                height: '42px',
+                                borderRadius: '50%',
+                                background: doc.is_active ? 'rgba(13, 124, 102, 0.1)' : '#F1F5F9',
+                                color: doc.is_active ? '#0D7C66' : '#94A3B8',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 700,
+                                fontSize: '16px'
+                              }}
+                            >
+                              {(doc.name || 'ط').replace('د. ', '').charAt(0)}
+                            </div>
+                            <div>
+                              <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0F172A' }}>
+                                {isAr ? doc.name : doc.name_en || doc.name}
+                              </h4>
+                              <span style={{ fontSize: '12px', color: '#64748B' }}>
+                                {isAr ? doc.title || 'طبيب أخصائي' : doc.title_en || 'Specialist'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 600,
+                              padding: '3px 8px',
+                              borderRadius: '12px',
+                              background: doc.is_active ? '#ECFDF5' : '#F1F5F9',
+                              color: doc.is_active ? '#047857' : '#64748B',
+                              border: `1px solid ${doc.is_active ? '#A7F3D0' : '#E2E8F0'}`
+                            }}
+                          >
+                            {doc.is_active
+                              ? isAr
+                                ? 'نشط (يستقبل حجز)'
+                                : 'Active'
+                              : isAr
+                              ? 'متوقف مؤقتاً'
+                              : 'Paused'}
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: '12px', color: '#475569', margin: '8px 0', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span style={{ color: '#94A3B8' }}>{isAr ? 'القسم / العيادة:' : 'Clinic:'}</span>
+                            <span style={{ fontWeight: 600 }}>{doc.specialty_ar || doc.specialty_code}</span>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span style={{ color: '#94A3B8' }}>{isAr ? 'الحد اليومي للمراجعين:' : 'Daily Capacity:'}</span>
+                            <span>{doc.max_daily_patients || 20} {isAr ? 'موعد' : 'slots'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          marginTop: '12px',
+                          paddingTop: '10px',
+                          borderTop: '1px solid #F1F5F9',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center'
+                        }}
+                      >
+                        <span style={{ fontSize: '11px', color: '#94A3B8' }}>
+                          {doc.is_active ? (isAr ? 'متاح للتوزيع الذكي' : 'Available for voice AI') : (isAr ? 'السجل محفوظ' : 'History preserved')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDoctor(doc.id, doc.is_active)}
+                          style={{
+                            padding: '5px 12px',
+                            borderRadius: '6px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            border: '1px solid',
+                            borderColor: doc.is_active ? '#CBD5E1' : '#0D7C66',
+                            background: doc.is_active ? '#F8FAFC' : 'rgba(13, 124, 102, 0.08)',
+                            color: doc.is_active ? '#475569' : '#0D7C66'
+                          }}
+                        >
+                          {doc.is_active
+                            ? isAr
+                              ? 'إيقاف مؤقت'
+                              : 'Pause Bookings'
+                            : isAr
+                            ? 'تفعيل الحجز ✓'
+                            : 'Activate Doctor'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              {doctors.length === 0 && (
+                <div style={{ textAlign: 'center', padding: '40px 20px', background: '#F8FAFC', borderRadius: '12px', border: '1px dashed #CBD5E1' }}>
+                  <p style={{ margin: '0 0 10px', color: '#64748B' }}>
+                    {isAr ? 'لا يوجد أطباء مسجلين حالياً أو جارٍ جلب البيانات من السحابة...' : 'No doctors found or syncing from cloud...'}
+                  </p>
+                  <button type="button" className="btn btn-outline" onClick={fetchDoctors}>
+                    {isAr ? 'إعادة التحميل' : 'Reload'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </main>
+
+      {showAddDoctorModal && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0,0,0,0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: '16px'
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '12px',
+              width: '100%',
+              maxWidth: '460px',
+              padding: '24px',
+              boxShadow: '0 10px 25px rgba(0,0,0,0.2)'
+            }}
+          >
+            <h3 style={{ margin: '0 0 16px', fontSize: '17px', fontWeight: 700 }}>
+              {isAr ? 'إضافة طبيب جديد للعيادة' : 'Add New Clinic Doctor'}
+            </h3>
+            <form onSubmit={handleAddDoctor}>
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                  {isAr ? 'اسم الطبيب بالعربية:' : 'Doctor Name (Arabic):'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  className="form-input-exact"
+                  value={newDocName}
+                  placeholder="مثال: د. فيصل السالم"
+                  onChange={(e) => setNewDocName(e.target.value)}
+                />
+              </div>
+
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                  {isAr ? 'اسم الطبيب بالإنجليزية:' : 'Doctor Name (English):'}
+                </label>
+                <input
+                  type="text"
+                  className="form-input-exact"
+                  value={newDocNameEn}
+                  placeholder="e.g. Dr. Faisal Al-Salem"
+                  onChange={(e) => setNewDocNameEn(e.target.value)}
+                />
+              </div>
+
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                  {isAr ? 'العيادة / التخصص:' : 'Specialty / Clinic:'}
+                </label>
+                <select
+                  className="form-input-exact"
+                  value={newDocSpecialty}
+                  onChange={(e) => setNewDocSpecialty(e.target.value)}
+                >
+                  <option value="Dental">{isAr ? 'طب الأسنان (Dental)' : 'Dental'}</option>
+                  <option value="Dermatology">{isAr ? 'الجلدية والليزر (Dermatology)' : 'Dermatology'}</option>
+                  <option value="General">{isAr ? 'الطب العام (General)' : 'General'}</option>
+                  <option value="Cardiology">{isAr ? 'عيادة القلب (Cardiology)' : 'Cardiology'}</option>
+                </select>
+              </div>
+
+              <div style={{ marginBottom: '18px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                  {isAr ? 'المسمى الوظيفي:' : 'Title:'}
+                </label>
+                <input
+                  type="text"
+                  className="form-input-exact"
+                  value={newDocTitle}
+                  placeholder="استشاري / أخصائي أول"
+                  onChange={(e) => setNewDocTitle(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button type="button" className="btn btn-outline" onClick={() => setShowAddDoctorModal(false)}>
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  {isAr ? 'إضافة الطبيب' : 'Add Doctor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <div className="qa-toast" style={{ display: toastVisible ? 'flex' : 'none' }}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">

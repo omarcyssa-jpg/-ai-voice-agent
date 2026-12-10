@@ -196,13 +196,13 @@ export default function Knowledge({ onNavigate }) {
       const updated = faqs.map((f) =>
         f.id === editingFaq.id
           ? {
-              ...f,
-              questionAr: qAr,
-              answerAr: aAr,
-              questionEn: qEn || qAr,
-              answerEn: aEn || aAr,
-              category: cat,
-            }
+            ...f,
+            questionAr: qAr,
+            answerAr: aAr,
+            questionEn: qEn || qAr,
+            answerEn: aEn || aAr,
+            category: cat,
+          }
           : f
       );
       saveFaqsToStorage(updated);

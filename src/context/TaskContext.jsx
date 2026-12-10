@@ -1,10 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { appointmentService, taskService } from '../services/supabase';
 
 const TaskContext = createContext();
 
-export const SUPABASE_URL = 'https://bdbnenxbvbecotlocbmp.supabase.co';
-export const SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJkYm5lbnhidmJlY290bG9jYm1wIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM3MDE0NTgsImV4cCI6MjEwOTI3NzQ1OH0.oaHJc0Q6qoXtnHhG4ajBztHLmowklTGDoErtPT-lsIQ';
+const AUTO_SYNC_INTERVAL_MS = 45000;
 
 function formatTimeAgo(isoString) {
   if (!isoString) return 'منذ قليل';
@@ -39,11 +38,17 @@ function formatTimeAgoEn(isoString) {
 function safeParseTranscript(data) {
   if (!data) return [];
   if (Array.isArray(data)) return data;
-  try {
-    return JSON.parse(data);
-  } catch {
-    return [];
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [{ role: 'user', text: trimmed, time: '—' }];
+    }
   }
+  return [];
 }
 
 const SPECIALTY_MAP = {
@@ -52,13 +57,14 @@ const SPECIALTY_MAP = {
   Cardiology: 'عيادة القلب',
   Dermatology: 'الجلدية والليزر',
   Pharmacy: 'الصيدلية',
-  Cosmetic: 'عيادة التجميل'
+  Cosmetic: 'عيادة التجميل',
 };
 
-function mapRow(row) {
+function mapRow(row, overrideDoctorName = null) {
   const transcript = safeParseTranscript(row.transcript);
   const specEn = row.specialty || 'General';
   const specAr = row.specialty_ar || SPECIALTY_MAP[specEn] || specEn;
+  const docObj = row.doctors && typeof row.doctors === 'object' ? row.doctors : null;
 
   const finalTranscript =
     transcript.length > 0
@@ -67,7 +73,7 @@ function mapRow(row) {
       ? [
           { role: 'assistant', text: 'أهلاً بك في عيادات عافية، معك سارة المساعد الصوتي. كيف أقدر أساعدك اليوم؟', time: '—' },
           { role: 'customer', text: row.request, time: '—' },
-          { role: 'assistant', text: 'تم تسجيل طلبك بنجاح. سيتواصل معك فريق الاستقبال قريباً.', time: '—' }
+          { role: 'assistant', text: 'تم تسجيل طلبك بنجاح. سيتواصل معك فريق الاستقبال قريباً.', time: '—' },
         ]
       : [];
 
@@ -76,6 +82,7 @@ function mapRow(row) {
     customer: row.customer || 'مراجع عيادات عافية',
     customerEn: row.customer_en || row.customer || 'Patient',
     phone: row.phone || '—',
+    national_id: row.national_id || null,
     specialty: specEn,
     specialtyAr: specAr,
     preferred_date: row.preferred_date || 'اليوم',
@@ -87,9 +94,15 @@ function mapRow(row) {
     request: row.request || 'طلب مسجل عبر المساعد الصوتي',
     requestEn: row.request_en || row.request || 'Voice request',
     transcript: finalTranscript,
+    hasRawTranscript: transcript.length > 0,
+    audioUrl: row.audio_url || row.recording_url || row.call_audio || row.audio || null,
+    sessionId: row.session_id || null,
+    doctor_id: row.doctor_id || docObj?.id || null,
+    doctorName: overrideDoctorName || docObj?.name || row.doctor_name || null,
+    doctorNameEn: docObj?.name_en || overrideDoctorName || row.doctor_name || null,
     time: formatTimeAgo(row.created_at),
     timeEn: formatTimeAgoEn(row.created_at),
-    created_at: row.created_at
+    created_at: row.created_at,
   };
 }
 
@@ -105,44 +118,60 @@ export function TaskProvider({ children }) {
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState(null);
+  const isFetchingRef = useRef(false);
 
   const fetchTasksFromSupabase = useCallback(async () => {
+    if (isFetchingRef.current) return { success: true, skipped: true };
+    isFetchingRef.current = true;
     setIsSyncing(true);
     try {
-      const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/tasks?select=*&order=created_at.desc`,
-        {
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            'Content-Type': 'application/json'
-          }
-        }
-      );
+      const res = await taskService.getTasks();
+      if (!res.success) {
+        return { success: false, error: res.error || 'Sync failed' };
+      }
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-      const rows = await res.json();
-
+      const rows = res.data;
       if (Array.isArray(rows) && rows.length > 0) {
-        const liveTasks = rows.map(mapRow);
+        const liveTasks = rows.map((r) => mapRow(r));
         setTasks(liveTasks);
-        try { localStorage.setItem('afiya_tasks_v2', JSON.stringify(liveTasks)); } catch {}
+        try {
+          localStorage.setItem('afiya_tasks_v2', JSON.stringify(liveTasks));
+        } catch {}
         setLastSyncTime(new Date());
         return { success: true, count: liveTasks.length };
       }
 
       setTasks([]);
+      setLastSyncTime(new Date());
       return { success: true, count: 0 };
     } catch (err) {
       return { success: false, error: err.message };
     } finally {
+      isFetchingRef.current = false;
       setIsSyncing(false);
     }
   }, []);
 
   useEffect(() => {
     fetchTasksFromSupabase();
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchTasksFromSupabase();
+      }
+    }, AUTO_SYNC_INTERVAL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchTasksFromSupabase();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchTasksFromSupabase]);
 
   useEffect(() => {
@@ -152,40 +181,36 @@ export function TaskProvider({ children }) {
   }, [tasks]);
 
   const updateTaskStatus = async (id, newStatus) => {
-    setTasks(prev => prev.map(t => t.id === id ? { ...t, status: newStatus } : t));
+    const previousTask = tasks.find((t) => t.id === id);
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, status: newStatus } : t)));
 
-    try {
-      await fetch(
-        `${SUPABASE_URL}/rest/v1/tasks?id=eq.${encodeURIComponent(id)}`,
-        {
-          method: 'PATCH',
-          headers: {
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ status: newStatus })
-        }
-      );
-    } catch (e) {
-      console.warn('[TaskContext] PATCH status failed:', e.message);
+    const res = await taskService.updateStatus(id, newStatus);
+    if (!res.success && previousTask) {
+      setTasks((prev) => prev.map((t) => (t.id === id ? previousTask : t)));
+      console.warn('[TaskContext] PATCH status failed, rolled back:', res.error);
+      return { success: false, error: res.error };
     }
+    return { success: true };
   };
 
-  const addTask = (newTask) => {
-    const task = {
-      id: `TSK-${Math.floor(1000 + Math.random() * 9000)}`,
-      time: 'الآن',
-      timeEn: 'Just now',
-      status: 'New',
-      channel: 'web',
-      priority: 'urgent',
-      type: 'Appointment',
-      transcript: [],
-      ...newTask
-    };
-    setTasks(prev => [task, ...prev]);
-    return task;
+  const addTask = async (newTask) => {
+    if (newTask.savedInDb) {
+      await fetchTasksFromSupabase();
+      return { success: true, synced: true };
+    }
+
+    const res = await appointmentService.bookAppointment(newTask);
+    if (res && res.success && res.task) {
+      const mapped = mapRow(res.task, res.doctorName);
+      setTasks((prev) => [mapped, ...prev.filter((t) => t.id !== mapped.id)]);
+      return { success: true, task: mapped, doctorName: res.doctorName };
+    }
+
+    if (res && (res.code === '23505' || res.status === 409)) {
+      return { success: false, conflict: true, error: res.error };
+    }
+
+    return { success: false, conflict: false, error: res?.error || 'تعذر حفظ الموعد في قاعدة البيانات' };
   };
 
   const resetTasks = () => {
@@ -196,15 +221,17 @@ export function TaskProvider({ children }) {
   };
 
   return (
-    <TaskContext.Provider value={{
-      tasks,
-      addTask,
-      updateTaskStatus,
-      resetTasks,
-      fetchTasksFromSupabase,
-      isSyncing,
-      lastSyncTime
-    }}>
+    <TaskContext.Provider
+      value={{
+        tasks,
+        addTask,
+        updateTaskStatus,
+        resetTasks,
+        fetchTasksFromSupabase,
+        isSyncing,
+        lastSyncTime,
+      }}
+    >
       {children}
     </TaskContext.Provider>
   );

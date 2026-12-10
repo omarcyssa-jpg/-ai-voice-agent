@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { useTasks } from '../context/TaskContext';
+import { findCallRecording } from '../services/callRecordingStore';
 import AdminSidebar from '../components/AdminSidebar';
 import AdminHeader from '../components/AdminHeader';
 
@@ -13,21 +14,38 @@ const STATUS_CLASS = {
 
 const WAVE_HEIGHTS = [8, 14, 22, 34, 18, 12, 28, 38, 26, 14, 30, 40, 32, 20, 10, 18, 36, 28, 16, 24, 38, 32, 14, 26, 38, 22, 12, 32, 40, 30];
 
-function drawWaveform(canvas, isPlaying = false) {
+function drawWaveform(canvas, isPlaying = false, progressRatio = 0) {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  for (let i = 0; i < 30; i++) {
-    const x = i * 10;
+  const barWidth = 4;
+  const gap = 6;
+  const totalBars = 30;
+  const activeBars = Math.max(0, Math.round(progressRatio * totalBars));
+
+  for (let i = 0; i < totalBars; i++) {
+    const x = i * (barWidth + gap);
     const h = isPlaying ? Math.floor(Math.random() * 28) + 8 : WAVE_HEIGHTS[i % WAVE_HEIGHTS.length];
-    const y = (40 - h) / 2;
-    ctx.fillStyle = i < 14 ? '#0D7C66' : '#CBD5E1';
-    ctx.fillRect(x, y, 4, h);
+    const y = (canvas.height - h) / 2;
+    ctx.fillStyle = i <= activeBars && (isPlaying || progressRatio > 0) ? '#0D7C66' : '#CBD5E1';
+    ctx.fillRect(x, y, barWidth, h);
   }
 }
 
+function formatSeconds(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const mins = Math.floor(sec / 60);
+  const secs = Math.floor(sec % 60);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function isAssistantRole(role) {
+  const r = String(role || '').toLowerCase();
+  return r === 'assistant' || r === 'ai' || r === 'bot';
+}
+
 export default function Dashboard({ onNavigate }) {
-  const { lang, isAr, t } = useLanguage();
+  const { isAr } = useLanguage();
   const { tasks, updateTaskStatus, fetchTasksFromSupabase, isSyncing } = useTasks();
 
   const [filter, setFilter] = useState('All');
@@ -36,13 +54,49 @@ export default function Dashboard({ onNavigate }) {
   const [selectedTask, setSelectedTask] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [backdropVisible, setBackdropVisible] = useState(false);
+
+  // Real audio & transcript playback state
+  const [recordedTurns, setRecordedTurns] = useState([]);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [activeTurnIdx, setActiveTurnIdx] = useState(-1);
+  const [audioMode, setAudioMode] = useState('none'); // 'url' | 'recorded' | 'tts' | 'none'
+
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
 
   const canvasRef = useRef(null);
   const playTimer = useRef(null);
   const toastTimer = useRef(null);
+  const audioPlayerRef = useRef(null);
+  const isPlayingRef = useRef(false);
+  const playbackSpeedRef = useRef(1.0);
+  const playbackSessionRef = useRef(0);
+
+  isPlayingRef.current = isPlayingAudio;
+  playbackSpeedRef.current = playbackSpeed;
+
+  const stopAllPlayback = () => {
+    playbackSessionRef.current += 1;
+    clearInterval(playTimer.current);
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.onended = null;
+      audioPlayerRef.current.ontimeupdate = null;
+      audioPlayerRef.current.onloadedmetadata = null;
+      audioPlayerRef.current.onerror = null;
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      audioPlayerRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsPlayingAudio(false);
+    setActiveTurnIdx(-1);
+    drawWaveform(canvasRef.current, false, 0);
+  };
 
   useEffect(() => {
     document.title = isAr
@@ -51,9 +105,16 @@ export default function Dashboard({ onNavigate }) {
     document.body.classList.remove('login-body');
     document.body.classList.add('app-body');
     return () => {
-      clearInterval(playTimer.current);
+      stopAllPlayback();
       clearTimeout(toastTimer.current);
     };
+  }, [isAr]);
+
+  useEffect(() => {
+    const dir = isAr ? 'rtl' : 'ltr';
+    document.documentElement.setAttribute('dir', dir);
+    document.documentElement.setAttribute('lang', isAr ? 'ar' : 'en');
+    document.body.classList.toggle('lang-ar', isAr);
   }, [isAr]);
 
   const showToast = (msg) => {
@@ -70,19 +131,19 @@ export default function Dashboard({ onNavigate }) {
 
   const filterTabs = isAr
     ? [
-      { key: 'All', label: 'الكل' },
-      { key: 'New', label: `جديد (${kpiNew})` },
-      { key: 'In progress', label: `قيد المتابعة (${kpiProgress})` },
-      { key: 'Completed', label: `مكتمل (${kpiCompleted})` },
-      { key: 'Cancelled', label: 'ملغي' }
-    ]
+        { key: 'All', label: 'الكل' },
+        { key: 'New', label: `جديد (${kpiNew})` },
+        { key: 'In progress', label: `قيد المتابعة (${kpiProgress})` },
+        { key: 'Completed', label: `مكتمل (${kpiCompleted})` },
+        { key: 'Cancelled', label: 'ملغي' },
+      ]
     : [
-      { key: 'All', label: 'All' },
-      { key: 'New', label: `New (${kpiNew})` },
-      { key: 'In progress', label: `In progress (${kpiProgress})` },
-      { key: 'Completed', label: `Completed (${kpiCompleted})` },
-      { key: 'Cancelled', label: 'Cancelled' }
-    ];
+        { key: 'All', label: 'All' },
+        { key: 'New', label: `New (${kpiNew})` },
+        { key: 'In progress', label: `In progress (${kpiProgress})` },
+        { key: 'Completed', label: `Completed (${kpiCompleted})` },
+        { key: 'Cancelled', label: 'Cancelled' },
+      ];
 
   const filteredTasks = tasks.filter((r) => {
     const matchesFilter = filter === 'All' || r.status === filter;
@@ -99,47 +160,247 @@ export default function Dashboard({ onNavigate }) {
     return matchesFilter && matchesDept && matchesSearch;
   });
 
-  const openDrawer = (task) => {
+  // Effective transcript: prefer DB transcript if real, or recorded session turns, else DB fallback
+  const effectiveTranscript = (() => {
+    if (!selectedTask) return [];
+    const dbTranscript = Array.isArray(selectedTask.transcript) ? selectedTask.transcript : [];
+    if (selectedTask.hasRawTranscript && dbTranscript.length > 0) {
+      return dbTranscript;
+    }
+    if (recordedTurns.length > 0) {
+      return recordedTurns.map((turn) => ({
+        role: turn.role,
+        text:
+          turn.text ||
+          (isAssistantRole(turn.role)
+            ? isAr ? 'رد صوتي من المساعد' : 'AI voice reply'
+            : isAr ? 'تسجيل صوتي للمراجع' : 'Patient voice recording'),
+        time: turn.time || '—',
+        audioDataUrl: turn.audioDataUrl || null,
+      }));
+    }
+    return dbTranscript;
+  })();
+
+  const playableAudioClips = (() => {
+    if (!selectedTask) return [];
+    if (selectedTask.audioUrl) {
+      return [{ url: selectedTask.audioUrl, role: 'assistant', text: '', turnIndex: 0 }];
+    }
+    const fromTurns = recordedTurns
+      .map((t, idx) => ({ url: t.audioDataUrl, role: t.role, text: t.text, turnIndex: idx }))
+      .filter((item) => Boolean(item.url));
+    return fromTurns;
+  })();
+
+  const openDrawer = async (task) => {
+    stopAllPlayback();
     setSelectedTask(task);
+    setRecordedTurns([]);
+    setAudioCurrentTime(0);
+    setAudioDuration(0);
     setBackdropVisible(true);
     setTimeout(() => setDrawerOpen(true), 10);
-    setTimeout(() => drawWaveform(canvasRef.current, false), 50);
+    setTimeout(() => drawWaveform(canvasRef.current, false, 0), 50);
+
+    const rec = await findCallRecording({
+      taskId: task.id,
+      sessionId: task.sessionId,
+      phone: task.phone,
+      createdAt: task.created_at,
+    });
+
+    const turns = Array.isArray(rec?.turns) ? rec.turns : [];
+    setRecordedTurns(turns);
+
+    const hasUrl = Boolean(task.audioUrl);
+    const hasRecordedAudio = turns.some((t) => Boolean(t.audioDataUrl));
+    const hasTranscript = (Array.isArray(task.transcript) && task.transcript.length > 0) || turns.length > 0;
+
+    if (hasUrl) setAudioMode('url');
+    else if (hasRecordedAudio) setAudioMode('recorded');
+    else if (hasTranscript) setAudioMode('tts');
+    else setAudioMode('none');
   };
 
   const closeDrawer = () => {
     setDrawerOpen(false);
-    setIsPlayingAudio(false);
-    clearInterval(playTimer.current);
+    stopAllPlayback();
     setTimeout(() => {
       setBackdropVisible(false);
       setSelectedTask(null);
+      setRecordedTurns([]);
     }, 300);
   };
 
-  const toggleAudioPlay = () => {
-    const next = !isPlayingAudio;
-    setIsPlayingAudio(next);
-    if (next) {
-      playTimer.current = setInterval(() => {
-        drawWaveform(canvasRef.current, true);
-      }, 120);
-      showToast(isAr ? 'جاري تشغيل التسجيل الصوتي للمكالمة...' : 'Playing call voice recording...');
-    } else {
+  const playAudioClipSequence = (clips, startIdx, sessionToken) => {
+    if (sessionToken !== playbackSessionRef.current || startIdx >= clips.length) {
+      stopAllPlayback();
+      return;
+    }
+
+    const clip = clips[startIdx];
+    setActiveTurnIdx(clip.turnIndex ?? startIdx);
+
+    const audio = new Audio(clip.url);
+    audio.playbackRate = playbackSpeedRef.current;
+    audioPlayerRef.current = audio;
+
+    audio.onloadedmetadata = () => {
+      if (sessionToken !== playbackSessionRef.current) return;
+      setAudioDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+    };
+
+    audio.ontimeupdate = () => {
+      if (sessionToken !== playbackSessionRef.current) return;
+      setAudioCurrentTime(audio.currentTime || 0);
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 1;
+      const overallProgress = (startIdx + audio.currentTime / dur) / clips.length;
+      drawWaveform(canvasRef.current, true, overallProgress);
+    };
+
+    audio.onended = () => {
+      if (sessionToken !== playbackSessionRef.current) return;
+      playAudioClipSequence(clips, startIdx + 1, sessionToken);
+    };
+
+    audio.onerror = () => {
+      if (sessionToken !== playbackSessionRef.current) return;
+      // Skip broken clip and continue sequence
+      if (startIdx + 1 < clips.length) {
+        playAudioClipSequence(clips, startIdx + 1, sessionToken);
+      } else {
+        stopAllPlayback();
+        showToast(isAr ? 'تعذر تشغيل ملف التسجيل الصوتي.' : 'Failed to play audio clip.');
+      }
+    };
+
+    audio.play().catch((err) => {
+      if (sessionToken !== playbackSessionRef.current) return;
+      stopAllPlayback();
+      showToast(
+        isAr
+          ? `تعذر تشغيل الصوت (${err?.message || 'غير مدعوم'})`
+          : `Playback error (${err?.message || 'unsupported'})`
+      );
+    });
+  };
+
+  const playTranscriptTtsSequence = (messages, startIdx, sessionToken) => {
+    if (
+      sessionToken !== playbackSessionRef.current ||
+      startIdx >= messages.length ||
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window)
+    ) {
+      stopAllPlayback();
+      return;
+    }
+
+    const msg = messages[startIdx];
+    setActiveTurnIdx(startIdx);
+    setAudioCurrentTime(startIdx + 1);
+    setAudioDuration(messages.length);
+
+    const text = String(msg?.text || '').trim();
+    if (!text) {
+      playTranscriptTtsSequence(messages, startIdx + 1, sessionToken);
+      return;
+    }
+
+    const utter = new SpeechSynthesisUtterance(text);
+    const hasArabic = /[\u0600-\u06FF]/.test(text);
+    utter.lang = hasArabic ? 'ar-SA' : 'en-US';
+    utter.rate = playbackSpeedRef.current;
+    utter.pitch = isAssistantRole(msg.role) ? 1.05 : 0.92;
+
+    clearInterval(playTimer.current);
+    playTimer.current = setInterval(() => {
+      drawWaveform(canvasRef.current, true, (startIdx + 0.5) / messages.length);
+    }, 140);
+
+    utter.onend = () => {
       clearInterval(playTimer.current);
-      drawWaveform(canvasRef.current, false);
+      if (sessionToken !== playbackSessionRef.current) return;
+      playTranscriptTtsSequence(messages, startIdx + 1, sessionToken);
+    };
+
+    utter.onerror = () => {
+      clearInterval(playTimer.current);
+      if (sessionToken !== playbackSessionRef.current) return;
+      playTranscriptTtsSequence(messages, startIdx + 1, sessionToken);
+    };
+
+    window.speechSynthesis.speak(utter);
+  };
+
+  const toggleAudioPlay = (startTurnIndex = 0) => {
+    if (isPlayingAudio && startTurnIndex === 0) {
+      stopAllPlayback();
+      return;
+    }
+
+    stopAllPlayback();
+    const sessionToken = ++playbackSessionRef.current;
+
+    if (playableAudioClips.length > 0) {
+      const clipIndex = Math.max(
+        0,
+        playableAudioClips.findIndex((c) => (c.turnIndex ?? 0) >= startTurnIndex)
+      );
+      setIsPlayingAudio(true);
+      playAudioClipSequence(playableAudioClips, clipIndex, sessionToken);
+      return;
+    }
+
+    if (effectiveTranscript.length > 0 && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      setIsPlayingAudio(true);
+      playTranscriptTtsSequence(effectiveTranscript, startTurnIndex, sessionToken);
+      return;
+    }
+
+    showToast(isAr ? 'لا يوجد تسجيل صوتي أو نص متاح للتشغيل.' : 'No audio recording or transcript available.');
+  };
+
+  const handleSpeedChange = (speed) => {
+    setPlaybackSpeed(speed);
+    playbackSpeedRef.current = speed;
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.playbackRate = speed;
     }
   };
 
-  const handleStatusChange = (taskId, newStatus) => {
-    updateTaskStatus(taskId, newStatus);
+  const handleStatusChange = async (taskId, newStatus) => {
+    const previousStatus = selectedTask && selectedTask.id === taskId ? selectedTask.status : null;
     if (selectedTask && selectedTask.id === taskId) {
       setSelectedTask((prev) => ({ ...prev, status: newStatus }));
     }
+    const res = await updateTaskStatus(taskId, newStatus);
+    if (res && !res.success) {
+      if (selectedTask && selectedTask.id === taskId && previousStatus) {
+        setSelectedTask((prev) => ({ ...prev, status: previousStatus }));
+      }
+      showToast(isAr ? 'تعذر حفظ تحديث الحالة في السحابة، تم التراجع.' : 'Failed to sync status, rolled back.');
+      return;
+    }
     const statusLabel = isAr
-      ? newStatus === 'In progress' ? 'قيد المتابعة' : newStatus === 'Completed' ? 'مكتمل' : newStatus === 'Cancelled' ? 'ملغي' : 'جديد'
+      ? newStatus === 'In progress'
+        ? 'قيد المتابعة'
+        : newStatus === 'Completed'
+          ? 'مكتمل'
+          : newStatus === 'Cancelled'
+            ? 'ملغي'
+            : 'جديد'
       : newStatus;
     showToast(isAr ? `تم تحديث حالة المهمة #${taskId} إلى: ${statusLabel}` : `Task #${taskId} updated to ${statusLabel}`);
   };
+
+  const audioBadgeText =
+    audioMode === 'url' || audioMode === 'recorded'
+      ? isAr ? 'تسجيل صوتي حقيقي' : 'Recorded Call Audio'
+      : audioMode === 'tts'
+        ? isAr ? 'قراءة صوتية للمحادثة' : 'Transcript Audio Playback'
+        : isAr ? 'غير متوفر' : 'Unavailable';
 
   return (
     <>
@@ -151,35 +412,6 @@ export default function Dashboard({ onNavigate }) {
 
           <div className="page-content-exact">
             <div className="overview-top-row">
-              <button
-                type="button"
-                className="btn-update-data"
-                id="btnUpdateData"
-                disabled={isSyncing}
-                onClick={async () => {
-                  showToast(isAr ? 'جاري الاتصال وسحب أحدث البيانات من قاعدة البيانات...' : 'Fetching latest data from Supabase...');
-                  const res = await fetchTasksFromSupabase();
-                  if (res?.success) {
-                    showToast(isAr ? `تم تحديث البيانات وتزامن مهام الصوت (${res.count} مهمة)!` : `Data synced with voice channel (${res.count} tasks)!`);
-                  } else {
-                    showToast(isAr ? 'تعذر جلب البيانات، تأكد من الاتصال.' : 'Sync failed, check connection.');
-                  }
-                }}
-              >
-                <span>{isSyncing ? (isAr ? 'جاري التحديث...' : 'Syncing...') : (isAr ? 'تحديث ومزامنة البيانات' : 'Sync Voice Tasks')}</span>
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  style={{ animation: isSyncing ? 'spin 1s linear infinite' : 'none' }}
-                >
-                  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.42"></path>
-                </svg>
-              </button>
-
               <div className="overview-title-block">
                 <h1 className="overview-heading">
                   {isAr ? 'لوحة إدارة المهام والمواعيد الصوتية' : 'AI Voice Tasks & Operations Dashboard'}
@@ -317,17 +549,17 @@ export default function Dashboard({ onNavigate }) {
                 </div>
               </div>
 
-              <div className="table-responsive">
-                <table className="requests-table-exact">
+              <div className="table-responsive" dir={isAr ? 'rtl' : 'ltr'}>
+                <table className="requests-table-exact" dir={isAr ? 'rtl' : 'ltr'}>
                   <thead>
                     <tr>
-                      <th style={{ width: '130px' }}>{isAr ? 'الإجراء' : 'Action'}</th>
-                      <th style={{ width: '110px' }}>{isAr ? 'الأولوية' : 'Priority'}</th>
-                      <th style={{ width: '110px' }}>{isAr ? 'الحالة' : 'Status'}</th>
-                      <th style={{ width: '110px' }}>{isAr ? 'النوع' : 'Type'}</th>
-                      <th>{isAr ? 'المستخرج الصوتي وتفاصيل الطلب' : 'Extracted Request Details'}</th>
-                      <th style={{ width: '140px' }}>{isAr ? 'القسم / العيادة' : 'Department'}</th>
                       <th style={{ width: '170px' }}>{isAr ? 'المراجع والهاتف' : 'Patient & Contact'}</th>
+                      <th style={{ width: '140px' }}>{isAr ? 'القسم / العيادة' : 'Department'}</th>
+                      <th>{isAr ? 'المستخرج الصوتي وتفاصيل الطلب' : 'Extracted Request Details'}</th>
+                      <th style={{ width: '110px' }}>{isAr ? 'النوع' : 'Type'}</th>
+                      <th style={{ width: '110px' }}>{isAr ? 'الحالة' : 'Status'}</th>
+                      <th style={{ width: '110px' }}>{isAr ? 'الأولوية' : 'Priority'}</th>
+                      <th style={{ width: '130px' }}>{isAr ? 'الإجراء' : 'Action'}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -343,23 +575,42 @@ export default function Dashboard({ onNavigate }) {
                         return (
                           <tr key={row.id}>
                             <td>
-                              <button
-                                type="button"
-                                className="btn-view-link"
-                                onClick={() => openDrawer(row)}
-                                title={isAr ? 'عرض التفاصيل والتفريغ الصوتي' : 'View Details & Transcript'}
-                              >
-                                <span>{isAr ? 'التفاصيل' : 'View'}</span>
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                                  <polyline points="12 5 19 12 12 19"></polyline>
-                                </svg>
-                              </button>
+                              <div className="req-customer-cell">
+                                <div className="cust-info">
+                                  <strong className="cust-name">{isAr ? row.customer : (row.customerEn || row.customer)}</strong>
+                                  <span className="cust-id">{row.phone}</span>
+                                  <small style={{ color: '#94A3B8', fontSize: '11px' }}>{isAr ? row.time : (row.timeEn || row.time)}</small>
+                                </div>
+                              </div>
                             </td>
 
                             <td>
-                              <span className={`priority-tag ${isDone ? 'done' : row.priority || 'normal'}`}>
-                                {row.priority === 'urgent' ? '🔴 عاجل' : row.priority === 'high' ? '🟡 هام' : '🔵 عادي'}
+                              <strong style={{ fontSize: '12.5px', color: '#334155', display: 'block' }}>
+                                {isAr ? (row.specialtyAr || row.specialty) : row.specialty}
+                              </strong>
+                              {(row.doctorName || row.doctorNameEn) && (
+                                <small style={{ fontSize: '11px', color: '#0D7C66', fontWeight: 600 }}>
+                                  🩺 {isAr ? row.doctorName : (row.doctorNameEn || row.doctorName)}
+                                </small>
+                              )}
+                            </td>
+
+                            <td>
+                              <div style={{ textAlign: isAr ? 'right' : 'left' }}>
+                                <p style={{ margin: '0 0 4px', color: '#0F172A', fontWeight: 600, fontSize: '13px' }}>
+                                  {isAr ? row.request : (row.requestEn || row.request)}
+                                </p>
+                                {row.preferred_date && (
+                                  <small style={{ color: '#0D7C66', fontWeight: 600 }}>
+                                    📅 {row.preferred_date} - {row.preferred_time}
+                                  </small>
+                                )}
+                              </div>
+                            </td>
+
+                            <td>
+                              <span className="cat-tag-pill">
+                                {row.type === 'Appointment' ? (isAr ? 'حجز موعد' : 'Appointment') : (isAr ? 'معاودة اتصال' : 'Callback')}
                               </span>
                             </td>
 
@@ -376,38 +627,28 @@ export default function Dashboard({ onNavigate }) {
                             </td>
 
                             <td>
-                              <span className="cat-tag-pill">
-                                {row.type === 'Appointment' ? (isAr ? 'حجز موعد' : 'Appointment') : (isAr ? 'معاودة اتصال' : 'Callback')}
+                              <span className={`priority-tag ${isDone ? 'done' : row.priority || 'normal'}`}>
+                                {row.priority === 'urgent'
+                                  ? (isAr ? '🔴 عاجل' : '🔴 Urgent')
+                                  : row.priority === 'high'
+                                    ? (isAr ? '🟡 هام' : '🟡 High')
+                                    : (isAr ? '🔵 عادي' : '🔵 Normal')}
                               </span>
                             </td>
 
                             <td>
-                              <div style={{ textAlign: isAr ? 'right' : 'left' }}>
-                                <p style={{ margin: '0 0 4px', color: '#0F172A', fontWeight: 600, fontSize: '13px' }}>
-                                  {isAr ? row.request : row.requestEn || row.request}
-                                </p>
-                                {row.preferred_date && (
-                                  <small style={{ color: '#0D7C66', fontWeight: 600 }}>
-                                    📅 {row.preferred_date} - {row.preferred_time}
-                                  </small>
-                                )}
-                              </div>
-                            </td>
-
-                            <td>
-                              <strong style={{ fontSize: '12.5px', color: '#334155' }}>
-                                {isAr ? (row.specialtyAr || row.specialty) : row.specialty}
-                              </strong>
-                            </td>
-
-                            <td>
-                              <div className="req-customer-cell">
-                                <div className="cust-info">
-                                  <strong className="cust-name">{isAr ? row.customer : (row.customerEn || row.customer)}</strong>
-                                  <span className="cust-id">{row.phone}</span>
-                                  <small style={{ color: '#94A3B8', fontSize: '11px' }}>{isAr ? row.time : (row.timeEn || row.time)}</small>
-                                </div>
-                              </div>
+                              <button
+                                type="button"
+                                className="btn-view-link"
+                                onClick={() => openDrawer(row)}
+                                title={isAr ? 'عرض التفاصيل والتفريغ الصوتي' : 'View Details & Transcript'}
+                              >
+                                <span>{isAr ? 'التفاصيل' : 'View'}</span>
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                                  <polyline points="12 5 19 12 12 19"></polyline>
+                                </svg>
+                              </button>
                             </td>
                           </tr>
                         );
@@ -456,7 +697,9 @@ export default function Dashboard({ onNavigate }) {
                     {selectedTask.channel === 'web' ? (isAr ? 'الموقع الإلكتروني' : 'Web Voice') : (isAr ? 'الهاتف' : 'Phone')}
                   </span>
                 </div>
-                <h3 className="drawer-patient-name">{isAr ? selectedTask.customer : (selectedTask.customer_en || selectedTask.customer)}</h3>
+                <h3 className="drawer-patient-name">
+                  {isAr ? selectedTask.customer : (selectedTask.customerEn || selectedTask.customer)}
+                </h3>
                 <span className="drawer-patient-phone">📞 {selectedTask.phone}</span>
               </div>
 
@@ -484,7 +727,7 @@ export default function Dashboard({ onNavigate }) {
                       cursor: 'pointer',
                       border: '1px solid #CBD5E1',
                       background: selectedTask.status === 'New' ? '#E2E8F0' : '#FFFFFF',
-                      color: '#0F172A'
+                      color: '#0F172A',
                     }}
                     onClick={() => handleStatusChange(selectedTask.id, 'New')}
                   >
@@ -501,7 +744,7 @@ export default function Dashboard({ onNavigate }) {
                       cursor: 'pointer',
                       border: '1px solid #FCD34D',
                       background: selectedTask.status === 'In progress' ? '#FEF3C7' : '#FFFFFF',
-                      color: '#D97706'
+                      color: '#D97706',
                     }}
                     onClick={() => handleStatusChange(selectedTask.id, 'In progress')}
                   >
@@ -518,7 +761,7 @@ export default function Dashboard({ onNavigate }) {
                       cursor: 'pointer',
                       border: '1px solid #86EFAC',
                       background: selectedTask.status === 'Completed' ? '#DCFCE7' : '#FFFFFF',
-                      color: '#16A34A'
+                      color: '#16A34A',
                     }}
                     onClick={() => handleStatusChange(selectedTask.id, 'Completed')}
                   >
@@ -535,7 +778,7 @@ export default function Dashboard({ onNavigate }) {
                       cursor: 'pointer',
                       border: '1px solid #FCA5A5',
                       background: selectedTask.status === 'Cancelled' ? '#FEE2E2' : '#FFFFFF',
-                      color: '#DC2626'
+                      color: '#DC2626',
                     }}
                     onClick={() => handleStatusChange(selectedTask.id, 'Cancelled')}
                   >
@@ -546,10 +789,26 @@ export default function Dashboard({ onNavigate }) {
 
               <div className="drawer-card audio-player-card">
                 <div className="audio-card-head">
-                  <span className="audio-label">{isAr ? 'تسجيل المكالمة الصوتية' : 'Call Audio Recording'}</span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span className="audio-label">{isAr ? 'تسجيل المكالمة الصوتية' : 'Call Audio Recording'}</span>
+                    <small style={{ fontSize: '11px', color: '#0D7C66', fontWeight: 600 }}>
+                      {audioBadgeText}
+                      {activeTurnIdx >= 0 && isPlayingAudio
+                        ? ` · ${isAr ? `مقطع ${activeTurnIdx + 1}` : `Turn ${activeTurnIdx + 1}`}`
+                        : ''}
+                    </small>
+                  </div>
                   <div className="speed-chips">
-                    <button className="speed-chip active">1.0x</button>
-                    <button className="speed-chip">1.25x</button>
+                    {[1.0, 1.25, 1.5].map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        className={`speed-chip${playbackSpeed === spd ? ' active' : ''}`}
+                        onClick={() => handleSpeedChange(spd)}
+                      >
+                        {spd === 1 ? '1.0x' : `${spd}x`}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -557,8 +816,8 @@ export default function Dashboard({ onNavigate }) {
                   <button
                     type="button"
                     className="btn-play-call"
-                    onClick={toggleAudioPlay}
-                    title={isPlayingAudio ? 'Pause' : 'Play'}
+                    onClick={() => toggleAudioPlay(0)}
+                    title={isPlayingAudio ? (isAr ? 'إيقاف مؤقت' : 'Pause') : (isAr ? 'تشغيل المكالمة' : 'Play Call')}
                     style={{ background: isPlayingAudio ? '#0B6855' : '#0D7C66' }}
                   >
                     {isPlayingAudio ? (
@@ -578,8 +837,20 @@ export default function Dashboard({ onNavigate }) {
                 </div>
 
                 <div className="audio-time-row">
-                  <span>{isPlayingAudio ? '00:15' : '00:00'}</span>
-                  <span>01:30</span>
+                  <span>
+                    {playableAudioClips.length > 0
+                      ? formatSeconds(audioCurrentTime)
+                      : activeTurnIdx >= 0
+                        ? `${isAr ? 'المقطع' : 'Turn'} ${activeTurnIdx + 1}`
+                        : '00:00'}
+                  </span>
+                  <span>
+                    {playableAudioClips.length > 0
+                      ? `${formatSeconds(audioDuration)} (${playableAudioClips.length} ${isAr ? 'مقاطع' : 'clips'})`
+                      : effectiveTranscript.length > 0
+                        ? `${effectiveTranscript.length} ${isAr ? 'رسائل' : 'turns'}`
+                        : '00:00'}
+                  </span>
                 </div>
               </div>
 
@@ -620,11 +891,11 @@ export default function Dashboard({ onNavigate }) {
                         </svg>
                       </span>
                       <h4 className="transcript-heading">
-                        {isAr ? 'تفريغ المحادثة الصوتية' : 'Full Dialogue Transcript'}
+                        {isAr ? 'تفريغ المحادثة الصوتية الكاملة' : 'Full Dialogue Transcript'}
                       </h4>
                     </div>
                     <span className="transcript-sub-meta">
-                      {selectedTask.transcript?.length || 0} {isAr ? 'رسائل صوتية مسجلة ومفرغة آلياً' : 'voice messages recorded & transcribed'}
+                      {effectiveTranscript.length} {isAr ? 'رسائل صوتية (المراجع + المساعد الذكي)' : 'voice messages (Patient & AI)'}
                     </span>
                   </div>
 
@@ -632,9 +903,9 @@ export default function Dashboard({ onNavigate }) {
                     type="button"
                     className="btn-copy-transcript"
                     onClick={() => {
-                      if (selectedTask.transcript && selectedTask.transcript.length > 0) {
-                        const fullText = selectedTask.transcript
-                          .map(m => `[${m.time || ''}] ${m.role === 'assistant' ? (isAr ? 'سارة (المساعد الصوتي)' : 'Sarah (AI)') : (isAr ? selectedTask.customer : selectedTask.customerEn || 'Patient')}:\n${m.text}`)
+                      if (effectiveTranscript.length > 0) {
+                        const fullText = effectiveTranscript
+                          .map((m) => `[${m.time || ''}] ${isAssistantRole(m.role) ? (isAr ? 'سارة (المساعد الصوتي)' : 'Sarah (AI)') : (isAr ? selectedTask.customer : selectedTask.customerEn || 'Patient')}:\n${m.text}`)
                           .join('\n\n');
                         navigator.clipboard?.writeText(fullText);
                         showToast(isAr ? 'تم نسخ نص المحادثة بالكامل!' : 'Transcript copied to clipboard!');
@@ -651,55 +922,67 @@ export default function Dashboard({ onNavigate }) {
                 </div>
 
                 <div className="transcript-messages">
-                  {selectedTask.transcript && selectedTask.transcript.length > 0 ? (
-                    selectedTask.transcript.map((msg, idx) => (
-                      <div
-                        key={idx}
-                        className={`chat-bubble-wrap ${msg.role === 'assistant' ? 'ai' : 'user'}`}
-                      >
+                  {effectiveTranscript.length > 0 ? (
+                    effectiveTranscript.map((msg, idx) => {
+                      const isAi = isAssistantRole(msg.role);
+                      const isActive = isPlayingAudio && activeTurnIdx === idx;
+                      return (
                         <div
-                          className={`bubble-avatar ${msg.role === 'assistant' ? 'ai' : 'user'}`}
-                          title={msg.role === 'assistant' ? (isAr ? 'المساعد الصوتي' : 'AI Assistant') : (isAr ? 'المراجع' : 'Patient')}
+                          key={idx}
+                          className={`chat-bubble-wrap ${isAi ? 'ai' : 'user'}`}
+                          onClick={() => toggleAudioPlay(idx)}
+                          style={{
+                            cursor: 'pointer',
+                            outline: isActive ? '2px solid #0D7C66' : 'none',
+                            borderRadius: '12px',
+                            padding: isActive ? '4px' : undefined,
+                          }}
+                          title={isAr ? 'اضغط للاستماع من هذه الرسالة' : 'Click to play from this turn'}
                         >
-                          {msg.role === 'assistant' ? (
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-                              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                              <line x1="12" y1="19" x2="12" y2="22" />
-                            </svg>
-                          ) : (
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-                              <circle cx="12" cy="7" r="4"></circle>
-                            </svg>
-                          )}
-                        </div>
-
-                        <div className="bubble-body">
-                          <div className="bubble-meta">
-                            <span className="bubble-author-name">
-                              {msg.role === 'assistant'
-                                ? (isAr ? 'سارة (المساعد الصوتي)' : 'Sarah (AI Voice)')
-                                : (isAr ? selectedTask.customer : (selectedTask.customerEn || selectedTask.customer || 'Patient'))}
-                            </span>
-                            <span className={`bubble-role-pill ${msg.role === 'assistant' ? 'ai' : 'user'}`}>
-                              {msg.role === 'assistant' ? (isAr ? 'ذكاء اصطناعي' : 'AI Agent') : (isAr ? 'المراجع' : 'Patient')}
-                            </span>
-                            <span className="bubble-timestamp">
-                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <circle cx="12" cy="12" r="10"></circle>
-                                <polyline points="12 6 12 12 16 14"></polyline>
+                          <div
+                            className={`bubble-avatar ${isAi ? 'ai' : 'user'}`}
+                            title={isAi ? (isAr ? 'المساعد الصوتي' : 'AI Assistant') : (isAr ? 'المراجع' : 'Patient')}
+                          >
+                            {isAi ? (
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                                <line x1="12" y1="19" x2="12" y2="22" />
                               </svg>
-                              <span>{msg.time || (isAr ? '10:42 ص' : '10:42 AM')}</span>
-                            </span>
+                            ) : (
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                                <circle cx="12" cy="7" r="4"></circle>
+                              </svg>
+                            )}
                           </div>
 
-                          <div className="bubble-text">
-                            {msg.text}
+                          <div className="bubble-body">
+                            <div className="bubble-meta">
+                              <span className="bubble-author-name">
+                                {isAi
+                                  ? (isAr ? 'سارة (المساعد الصوتي)' : 'Sarah (AI Voice)')
+                                  : (isAr ? selectedTask.customer : (selectedTask.customerEn || selectedTask.customer || 'Patient'))}
+                              </span>
+                              <span className={`bubble-role-pill ${isAi ? 'ai' : 'user'}`}>
+                                {isAi ? (isAr ? 'ذكاء اصطناعي' : 'AI Agent') : (isAr ? 'المراجع' : 'Patient')}
+                              </span>
+                              <span className="bubble-timestamp">
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                  <circle cx="12" cy="12" r="10"></circle>
+                                  <polyline points="12 6 12 12 16 14"></polyline>
+                                </svg>
+                                <span>{msg.time || '—'}</span>
+                              </span>
+                            </div>
+
+                            <div className="bubble-text">
+                              {msg.text}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <div className="transcript-empty-state">
                       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" strokeWidth="2">
@@ -731,7 +1014,7 @@ export default function Dashboard({ onNavigate }) {
         )}
       </aside>
 
-      <div className="qa-toast" id="tasksToast" style={{ display: toastVisible ? 'flex' : 'none' }}>
+      <div className="qa-toast" style={{ display: toastVisible ? 'flex' : 'none' }}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
           <polyline points="20 6 9 17 4 12"></polyline>
         </svg>

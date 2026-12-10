@@ -2,9 +2,43 @@ import React, { useState, useEffect, useRef } from 'react';
 import '../../client-voice.css';
 import { useTasks } from '../context/TaskContext.jsx';
 import { getVoiceAgentT } from '../i18n/voiceAgentTranslations';
+import {
+  saveCallTurn,
+  updateLastUserTurnText,
+  linkCallRecording,
+} from '../services/callRecordingStore.js';
 
-const N8N_WEBHOOK_URL = 'https://omargoood4.app.n8n.cloud/webhook/voice-agent';
-const N8N_TEST_WEBHOOK_URL = 'http://localhost:5678/webhook-test/voice-agent';
+const VOICE_PROXY_URL = '/api/voice';
+const VOICE_REQUEST_TIMEOUT_MS = 90000;
+
+function createSessionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export async function sendVoiceToAgent(audioBlob, sessionId) {
+  const formData = new FormData();
+  formData.append('data', audioBlob, 'voice.webm');
+  formData.append('sessionId', sessionId);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), VOICE_REQUEST_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(VOICE_PROXY_URL, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export default function ClientVoiceAgent({ onNavigate }) {
   const { addTask } = useTasks();
@@ -13,6 +47,9 @@ export default function ClientVoiceAgent({ onNavigate }) {
   const [state, setState] = useState('consent');
   const [waveHeights, setWaveHeights] = useState(Array(18).fill(10));
   const [liveMessages, setLiveMessages] = useState([]);
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [voiceError, setVoiceError] = useState(null);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [clientToast, setClientToast] = useState('');
   const [clientToastVisible, setClientToastVisible] = useState(false);
 
@@ -25,15 +62,26 @@ export default function ClientVoiceAgent({ onNavigate }) {
   const activeBlobUrlRef = useRef(null);
   const audioContextRef = useRef(null);
   const activeSourceNodeRef = useRef(null);
-  const recordingStartTimeRef = useRef(0);
+  const speechRecRef = useRef(null);
+  const finalTranscriptRef = useRef('');
+  const interimTranscriptRef = useRef('');
+  const holdTimerRef = useRef(null);
   const isHoldingRef = useRef(false);
+  const justStoppedByHoldRef = useRef(false);
+  const isStartingMicRef = useRef(false);
+  const stateRef = useRef(state);
+  const liveMessagesRef = useRef(liveMessages);
   const chatScrollRef = useRef(null);
+  const sessionIdRef = useRef(createSessionId());
+
+  stateRef.current = state;
+  liveMessagesRef.current = liveMessages;
 
   const showClientToast = (msg) => {
     setClientToast(msg);
     setClientToastVisible(true);
     clearTimeout(toastRef.current);
-    toastRef.current = setTimeout(() => setClientToastVisible(false), 3000);
+    toastRef.current = setTimeout(() => setClientToastVisible(false), 4500);
   };
 
   const t = getVoiceAgentT(lang);
@@ -47,10 +95,29 @@ export default function ClientVoiceAgent({ onNavigate }) {
   }, [lang, isAr]);
 
   useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => {
+      setIsOnline(false);
+      setVoiceError({
+        title: isAr ? 'انقطع الاتصال بالإنترنت' : 'Internet Connection Lost',
+        message: isAr
+          ? 'تم فصل الشبكة. تحقق من اتصال الإنترنت لإرسال واستقبال الصوت.'
+          : 'Network is offline. Check your internet connection to send and receive voice.',
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [isAr]);
+
+  useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [liveMessages, state]);
+  }, [liveMessages, liveTranscript, voiceError, state]);
 
   useEffect(() => {
     if (state === 'listening' || state === 'speaking') {
@@ -63,6 +130,88 @@ export default function ClientVoiceAgent({ onNavigate }) {
     return () => clearInterval(waveTimer.current);
   }, [state]);
 
+  useEffect(() => {
+    return () => {
+      clearTimeout(holdTimerRef.current);
+      clearTimeout(toastRef.current);
+      stopSpeechRecognition();
+      stopActiveAudio();
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, []);
+
+  const reportVoiceError = (title, message, options = {}) => {
+    setVoiceError({
+      title,
+      message,
+      canRetryMic: Boolean(options.canRetryMic),
+    });
+    showClientToast(message || title);
+  };
+
+  const stopSpeechRecognition = () => {
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.onresult = null;
+        speechRecRef.current.onerror = null;
+        speechRecRef.current.onend = null;
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore cleanup errors
+      }
+      speechRecRef.current = null;
+    }
+  };
+
+  const startSpeechRecognition = () => {
+    finalTranscriptRef.current = '';
+    interimTranscriptRef.current = '';
+    setLiveTranscript('');
+
+    const SpeechRec =
+      typeof window !== 'undefined' &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SpeechRec) return;
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = isAr ? 'ar-SA' : 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+
+      rec.onresult = (event) => {
+        let finalStr = '';
+        let interimStr = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const chunk = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            finalStr += (finalStr ? ' ' : '') + chunk;
+          } else {
+            interimStr += (interimStr ? ' ' : '') + chunk;
+          }
+        }
+        finalTranscriptRef.current = finalStr.trim();
+        interimTranscriptRef.current = interimStr.trim();
+        const combined = [finalTranscriptRef.current, interimTranscriptRef.current]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        setLiveTranscript(combined);
+      };
+
+      rec.onerror = () => {
+        // Non-fatal: MediaRecorder + server Whisper still work
+      };
+
+      rec.start();
+      speechRecRef.current = rec;
+    } catch {
+      speechRecRef.current = null;
+    }
+  };
+
   const stopActiveAudio = () => {
     if (activeAudioRef.current) {
       activeAudioRef.current.pause();
@@ -70,14 +219,16 @@ export default function ClientVoiceAgent({ onNavigate }) {
       activeAudioRef.current = null;
     }
     if (activeSourceNodeRef.current) {
-      try { activeSourceNodeRef.current.stop(); } catch (e) { }
+      try {
+        activeSourceNodeRef.current.stop();
+      } catch {}
       activeSourceNodeRef.current = null;
     }
     if (activeBlobUrlRef.current) {
       URL.revokeObjectURL(activeBlobUrlRef.current);
       activeBlobUrlRef.current = null;
     }
-    if ('speechSynthesis' in window) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
   };
@@ -130,9 +281,16 @@ export default function ClientVoiceAgent({ onNavigate }) {
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) bytes[i] = binaryStr.charCodeAt(i);
 
-    const isRiffWav = bytes.length > 12 &&
-      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-      bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45;
+    const isRiffWav =
+      bytes.length > 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x41 &&
+      bytes[10] === 0x56 &&
+      bytes[11] === 0x45;
 
     if (isRiffWav) {
       try {
@@ -156,15 +314,65 @@ export default function ClientVoiceAgent({ onNavigate }) {
       blob: new Blob([fullWav], { type: 'audio/wav' }),
       mime: 'audio/wav',
       rawBytes: bytes,
-      isSynthesizedPcm: true
+      isSynthesizedPcm: true,
     };
+  };
+
+  const playViaWebAudioContext = async (rawBytes) => {
+    try {
+      if (!audioContextRef.current) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        audioContextRef.current = new AudioCtx();
+      }
+      const ctx = audioContextRef.current;
+      if (ctx.state === 'suspended') await ctx.resume();
+
+      try {
+        const audioBuffer = await ctx.decodeAudioData(rawBytes.buffer.slice(0));
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        activeSourceNodeRef.current = source;
+        setState('speaking');
+        source.onended = () => {
+          setState('ready');
+          activeSourceNodeRef.current = null;
+        };
+        source.start(0);
+      } catch {
+        const numSamples = Math.floor(rawBytes.length / 2);
+        const int16 = new Int16Array(rawBytes.buffer, rawBytes.byteOffset, numSamples);
+        const pcmBuffer = ctx.createBuffer(1, numSamples, 24000);
+        const channel = pcmBuffer.getChannelData(0);
+        for (let i = 0; i < numSamples; i++) channel[i] = int16[i] / 32768.0;
+        const pcmSource = ctx.createBufferSource();
+        pcmSource.buffer = pcmBuffer;
+        pcmSource.connect(ctx.destination);
+        activeSourceNodeRef.current = pcmSource;
+        setState('speaking');
+        pcmSource.onended = () => {
+          setState('ready');
+          activeSourceNodeRef.current = null;
+        };
+        pcmSource.start(0);
+      }
+    } catch (err) {
+      reportVoiceError(
+        isAr ? 'فشل تشغيل الصوت' : 'Audio Playback Error',
+        `${ui.directAudioError}${err?.message ? ` (${err.message})` : ''}`
+      );
+      setState('ready');
+    }
   };
 
   const playAiVoiceReply = async (audioData) => {
     stopActiveAudio();
 
     if (!audioData) {
-      showClientToast(ui.noAudioReceived);
+      reportVoiceError(
+        isAr ? 'لا يوجد رد صوتي' : 'Missing Voice Audio',
+        ui.noAudioReceived
+      );
       setState('ready');
       return;
     }
@@ -174,9 +382,15 @@ export default function ClientVoiceAgent({ onNavigate }) {
         const audio = new Audio(audioData);
         activeAudioRef.current = audio;
         audio.onplay = () => setState('speaking');
-        audio.onended = () => { setState('ready'); activeAudioRef.current = null; };
+        audio.onended = () => {
+          setState('ready');
+          activeAudioRef.current = null;
+        };
         audio.onerror = () => {
-          showClientToast(ui.failedPlayUrl);
+          reportVoiceError(
+            isAr ? 'فشل تشغيل رابط الصوت' : 'Audio URL Playback Failed',
+            ui.failedPlayUrl
+          );
           setState('ready');
         };
         await audio.play();
@@ -184,7 +398,9 @@ export default function ClientVoiceAgent({ onNavigate }) {
       }
 
       const decoded = decodeAudioPayload(audioData, 24000);
-      if (!decoded || !decoded.blob) throw new Error('Failed to parse audio payload');
+      if (!decoded || !decoded.blob) {
+        throw new Error(isAr ? 'بيانات الصوت المستلمة غير صالحة أو تالفة' : 'Invalid or corrupted audio payload');
+      }
 
       const blobUrl = URL.createObjectURL(decoded.blob);
       activeBlobUrlRef.current = blobUrl;
@@ -211,142 +427,366 @@ export default function ClientVoiceAgent({ onNavigate }) {
       } catch {
         await playViaWebAudioContext(decoded.rawBytes);
       }
-    } catch {
-      showClientToast(ui.failedPlayGemini);
+    } catch (err) {
+      reportVoiceError(
+        isAr ? 'فشل تشغيل الرد الصوتي' : 'Voice Playback Error',
+        `${ui.failedPlayGemini}${err?.message ? `: ${err.message}` : ''}`
+      );
       setState('ready');
     }
   };
 
-  const playViaWebAudioContext = async (rawBytes) => {
+  const describeHttpFailure = (status, bodyText) => {
+    let parsed = null;
     try {
-      if (!audioContextRef.current) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        audioContextRef.current = new AudioCtx();
-      }
-      const ctx = audioContextRef.current;
-      if (ctx.state === 'suspended') await ctx.resume();
-
-      try {
-        const audioBuffer = await ctx.decodeAudioData(rawBytes.buffer.slice(0));
-        const source = ctx.createBufferSource();
-        source.buffer = audioBuffer;
-        source.connect(ctx.destination);
-        activeSourceNodeRef.current = source;
-        setState('speaking');
-        source.onended = () => { setState('ready'); activeSourceNodeRef.current = null; };
-        source.start(0);
-        return;
-      } catch {
-        const numSamples = Math.floor(rawBytes.length / 2);
-        const int16 = new Int16Array(rawBytes.buffer, rawBytes.byteOffset, numSamples);
-        const pcmBuffer = ctx.createBuffer(1, numSamples, 24000);
-        const channel = pcmBuffer.getChannelData(0);
-        for (let i = 0; i < numSamples; i++) channel[i] = int16[i] / 32768.0;
-        const pcmSource = ctx.createBufferSource();
-        pcmSource.buffer = pcmBuffer;
-        pcmSource.connect(ctx.destination);
-        activeSourceNodeRef.current = pcmSource;
-        setState('speaking');
-        pcmSource.onended = () => { setState('ready'); activeSourceNodeRef.current = null; };
-        pcmSource.start(0);
-        return;
-      }
+      parsed = bodyText ? JSON.parse(bodyText) : null;
     } catch {
-      showClientToast(ui.directAudioError);
-      setState('ready');
+      parsed = null;
     }
+    const serverMsg = parsed?.message || parsed?.error || (bodyText ? bodyText.slice(0, 220) : '');
+
+    if (status === 401 || status === 403) {
+      return {
+        title: isAr ? 'رفض مفتاح الحماية (403/401)' : `Authentication Rejected (HTTP ${status})`,
+        message: isAr
+          ? `فشل التحقق من مفتاح API بين الخادم الوسيط و n8n: ${serverMsg || 'تأكد من تطابق مفتاح N8N_API_KEY في server/.env مع إعدادات Header Auth في n8n'}`
+          : `API key verification failed between proxy and n8n: ${serverMsg || 'Check N8N_API_KEY in server/.env matches n8n Header Auth'}`,
+      };
+    }
+    if (status === 404) {
+      return {
+        title: isAr ? 'رابط الـ Webhook غير موجود (404)' : 'Webhook Not Found (HTTP 404)',
+        message: isAr
+          ? `لم يتم العثور على Webhook في n8n أو أن الـ Workflow غير مفعّل (Active): ${serverMsg || 'تأكد من تفعيل سير العمل في n8n'}`
+          : `n8n webhook not found or workflow inactive: ${serverMsg || 'Ensure the n8n workflow is Active'}`,
+      };
+    }
+    if (status === 500 && !serverMsg) {
+      return {
+        title: isAr ? 'الخادم الوسيط (Proxy) متوقف' : 'Backend Voice Proxy Unavailable',
+        message: isAr
+          ? 'تعذر الوصول إلى الخادم الوسيط على المنفذ 3001 (HTTP 500). شغّل الخادم بالأمر: npm run proxy'
+          : 'Cannot reach backend voice proxy on port 3001 (HTTP 500). Start it with: npm run proxy',
+      };
+    }
+    if (status === 502 || status === 503) {
+      return {
+        title: isAr ? `تعذر الاتصال بخادم n8n (HTTP ${status})` : `Backend Connection Error (HTTP ${status})`,
+        message:
+          serverMsg ||
+          (isAr
+            ? 'تعذر وصول الخادم الوسيط إلى n8n. تأكد من تشغيل n8n على المنفذ 5678.'
+            : 'Proxy could not reach n8n upstream. Verify n8n is running on port 5678.'),
+      };
+    }
+    if (status === 504) {
+      return {
+        title: isAr ? 'انتهت مهلة الخادم (504)' : 'Gateway Timeout (HTTP 504)',
+        message: serverMsg || (isAr ? 'استغرق الخادم وقتاً أطول من المتوقع للرد.' : 'Server took too long to respond.'),
+      };
+    }
+    return {
+      title: isAr ? `خطأ من خادم الصوت (HTTP ${status})` : `Voice Server Error (HTTP ${status})`,
+      message: serverMsg || `${ui.n8nConnectionFailed} (HTTP ${status})`,
+    };
   };
 
-  const sendVoiceToN8n = async (audioBlob) => {
+  const sendVoiceToN8n = async (audioBlob, spokenText = '') => {
+    if (stateRef.current === 'processing') return;
     if (!audioBlob || audioBlob.size < 800) {
-      showClientToast(ui.recordingTooShort);
+      reportVoiceError(
+        isAr ? 'التسجيل الصوتي قصير جداً' : 'Recording Too Short',
+        ui.recordingTooShort
+      );
       setState('ready');
       return;
     }
 
-    const timeString = new Date().toLocaleTimeString(isAr ? 'ar-SA' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+    setVoiceError(null);
+    const timeString = new Date().toLocaleTimeString(isAr ? 'ar-SA' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const userMsgId = `usr-${Date.now()}`;
+    const initialUserText = spokenText || ui.userVoiceSent;
 
     setLiveMessages((prev) => [
       ...prev,
-      { id: `usr-${Date.now()}`, role: 'user', text: ui.userVoiceSent, time: timeString }
+      { id: userMsgId, role: 'user', text: initialUserText, time: timeString },
     ]);
+
+    saveCallTurn({
+      sessionId: sessionIdRef.current,
+      role: 'user',
+      text: spokenText || '',
+      time: timeString,
+      audioBlob,
+    });
 
     setState('processing');
     const formData = new FormData();
     formData.append('data', audioBlob, 'speech.webm');
     formData.append('file', audioBlob, 'speech.webm');
     formData.append('lang', lang);
+    formData.append('sessionId', sessionIdRef.current);
 
-    const endpoints = [N8N_TEST_WEBHOOK_URL, N8N_WEBHOOK_URL];
     let data = null;
+    let requestError = null;
 
-    for (const url of endpoints) {
-      try {
-        const response = await fetch(url, { method: 'POST', body: formData });
-        if (response.ok) {
-          data = await response.json().catch(() => null);
-          if (data) break;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), VOICE_REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(VOICE_PROXY_URL, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      });
+
+      const bodyText = await response.text();
+
+      if (response.ok) {
+        try {
+          data = bodyText ? JSON.parse(bodyText) : null;
+        } catch {
+          requestError = {
+            title: isAr ? 'استجابة غير صالحة من الخادم' : 'Invalid Server Response',
+            message: isAr
+              ? `أرجع الخادم رداً غير بصيغة JSON: ${bodyText.slice(0, 140)}`
+              : `Server returned non-JSON response: ${bodyText.slice(0, 140)}`,
+          };
         }
-      } catch {}
+      } else {
+        requestError = describeHttpFailure(response.status, bodyText);
+      }
+    } catch (err) {
+      const isAbort = err?.name === 'AbortError';
+      requestError = {
+        title: isAbort
+          ? isAr ? 'انتهت مهلة الاتصال بالخادم' : 'Request Timed Out'
+          : isAr ? 'فشل الاتصال بالشبكة أو الخادم' : 'Network / Server Connection Failed',
+        message: isAbort
+          ? isAr
+            ? 'انتهت مهلة الانتظار (90 ثانية) دون استجابة من الخادم الصوتي.'
+            : 'Timed out after 90 seconds waiting for the voice server.'
+          : isAr
+            ? `تعذر إرسال الطلب الصوتي: ${err?.message || 'تحقق من تشغيل الخادم والإنترنت'}`
+            : `Failed to send voice request: ${err?.message || 'Check server and network connection'}`,
+        isTimeout: isAbort,
+      };
+    } finally {
+      clearTimeout(timeoutId);
     }
 
-    if (data) {
-      const replyText = data.replyText || '';
-      const validAudio = data.audio || null;
-
-      const isUnevaluated = typeof validAudio === 'string' && (validAudio.startsWith('=') || validAudio.includes('{{') || validAudio.includes('$('));
-      if (isUnevaluated) {
-        showClientToast(isAr ? 'تنبيه n8n: غيّر وضع الـ Webhook إلى Expression أو First Incoming Item' : 'n8n notice: switch Respond to Webhook to Expression mode');
-        setState('ready');
-        return;
+    if (requestError || !data) {
+      const errTitle = requestError?.title || (isAr ? 'تعذر الاتصال بخادم الصوت' : 'Voice Connection Error');
+      const errMsg = requestError?.message || ui.n8nConnectionFailed;
+      if (!spokenText) {
+        setLiveMessages((prev) =>
+          prev.map((m) => (m.id === userMsgId ? { ...m, text: ui.userVoiceNoText } : m))
+        );
       }
+      reportVoiceError(errTitle, errMsg);
+      setState(requestError?.isTimeout ? 'timeout' : 'ready');
+      return;
+    }
 
-      if (replyText) {
-        setLiveMessages((prev) => [
-          ...prev,
-          {
-            id: `ai-${Date.now()}`,
-            role: 'assistant',
-            text: replyText,
-            time: new Date().toLocaleTimeString(isAr ? 'ar-SA' : 'en-US', { hour: '2-digit', minute: '2-digit' })
-          }
-        ]);
-      }
+    const serverUserText = (
+      data.userText ||
+      data.user_text ||
+      data.userTranscript ||
+      data.inputText ||
+      data.text ||
+      ''
+    ).trim();
 
-      if (data.task) {
-        const tsk = data.task;
-        addTask({
-          id: tsk.task_code || `TSK-${Math.floor(1000 + Math.random() * 9000)}`,
-          customer: tsk.customer_name || (isAr ? 'مراجع عيادات عافية' : 'Clinic Patient'),
-          customerEn: tsk.customer_name_en || (isAr ? 'Clinic Patient' : tsk.customer_name),
-          phone: tsk.phone || '—',
-          specialty: tsk.specialty || 'General',
-          preferred_date: tsk.preferred_date || (isAr ? 'اليوم' : 'Today'),
-          preferred_time: tsk.preferred_time || '',
-          status: 'New',
-          priority: 'urgent',
-          type: 'Appointment',
-          channel: 'web',
-          request: tsk.request_details || replyText
-        });
-        showClientToast(isAr ? 'تم تسجيل وتوثيق موعدك في النظام بنجاح' : 'Appointment successfully registered');
-      }
+    const finalUserText = serverUserText || spokenText || ui.userVoiceNoText;
+    setLiveMessages((prev) =>
+      prev.map((m) => (m.id === userMsgId ? { ...m, text: finalUserText } : m))
+    );
+    if (serverUserText) {
+      updateLastUserTurnText(sessionIdRef.current, serverUserText);
+    }
 
-      if (!validAudio) {
-        showClientToast(ui.noAudioFromServer);
-        setState('ready');
-      } else {
-        playAiVoiceReply(validAudio);
-      }
-    } else {
-      showClientToast(ui.n8nConnectionFailed);
+    const replyText = (data.replyText || data.reply || data.output || '').trim();
+    const validAudio = data.audio || null;
+
+    const isUnevaluated =
+      typeof validAudio === 'string' &&
+      (validAudio.startsWith('=') || validAudio.includes('{{') || validAudio.includes('$('));
+    if (isUnevaluated) {
+      reportVoiceError(
+        isAr ? 'خطأ في إعدادات n8n' : 'n8n Configuration Error',
+        isAr
+          ? 'تنبيه n8n: غيّر وضع الـ Webhook إلى Expression أو First Incoming Item'
+          : 'n8n notice: switch Respond to Webhook to Expression mode'
+      );
       setState('ready');
+      return;
+    }
+
+    const aiTime = new Date().toLocaleTimeString(isAr ? 'ar-SA' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    let updatedMessages = liveMessagesRef.current.map((m) =>
+      m.id === userMsgId ? { ...m, text: finalUserText } : m
+    );
+
+    if (replyText) {
+      const aiMsg = {
+        id: `ai-${Date.now()}`,
+        role: 'assistant',
+        text: replyText,
+        time: aiTime,
+      };
+      updatedMessages = [...updatedMessages, aiMsg];
+      setLiveMessages(updatedMessages);
+    }
+
+    saveCallTurn({
+      sessionId: sessionIdRef.current,
+      role: 'assistant',
+      text: replyText,
+      time: aiTime,
+      audioDataUrl: validAudio,
+    });
+
+    if (data.error === true || (typeof data.error === 'string' && data.error.trim())) {
+      const serverErrMsg =
+        typeof data.error === 'string'
+          ? data.error
+          : replyText || (isAr ? 'حدث خطأ داخل سير العمل الصوتي في n8n' : 'An error occurred in the n8n voice workflow');
+      reportVoiceError(
+        isAr ? 'خطأ من المساعد الصوتي' : 'Voice Workflow Error',
+        serverErrMsg
+      );
+      setState('ready');
+      return;
+    }
+
+    if (data.task) {
+      const tsk = data.task;
+      const transcriptPayload = updatedMessages.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        text: m.text,
+        time: m.time,
+      }));
+
+      const bookRes = await addTask({
+        id: tsk.task_code || tsk.id || `TASK-${Math.floor(10000 + Math.random() * 9000)}`,
+        savedInDb: !!tsk.saved_in_db || (!!tsk.id && !tsk.task_code),
+        customer: tsk.customer_name || (isAr ? 'مراجع عيادات عافية' : 'Clinic Patient'),
+        customerEn: tsk.customer_name_en || (isAr ? 'Clinic Patient' : tsk.customer_name),
+        phone: tsk.phone || '',
+        national_id: tsk.national_id || '',
+        specialty: tsk.specialty || 'General',
+        preferred_date: tsk.preferred_date || (isAr ? 'اليوم' : 'Today'),
+        preferred_time: tsk.preferred_time || '',
+        status: 'New',
+        priority: 'urgent',
+        type: 'Appointment',
+        channel: 'web',
+        request: tsk.request_details || replyText,
+        transcript: transcriptPayload,
+      });
+
+      linkCallRecording({
+        sessionId: sessionIdRef.current,
+        phone: tsk.phone,
+        customer: tsk.customer_name,
+        taskId: bookRes?.task?.id || tsk.id,
+      });
+
+      if (bookRes && bookRes.conflict) {
+        showClientToast(bookRes.error || (isAr ? 'تنبيه: هذا الموعد محجوز مسبقاً' : 'Slot already booked'));
+      } else if (bookRes && !bookRes.success) {
+        showClientToast(bookRes.error || (isAr ? 'تعذر حفظ الموعد في قاعدة البيانات' : 'Failed to save appointment'));
+      } else {
+        const docNote = bookRes?.doctorName ? ` (${bookRes.doctorName})` : '';
+        showClientToast(
+          isAr
+            ? `تم تسجيل وتوثيق موعدك في النظام بنجاح${docNote}`
+            : `Appointment successfully registered${docNote}`
+        );
+      }
+    }
+
+    if (!validAudio || data.tts_failed) {
+      reportVoiceError(
+        isAr ? 'تعذر توليد الصوت (TTS)' : 'Voice Synthesis Failed',
+        (typeof data.error === 'string' && data.error) || ui.noAudioFromServer
+      );
+      setState('ready');
+    } else {
+      await playAiVoiceReply(validAudio);
     }
   };
 
+  const describeMicError = (err) => {
+    const name = err?.name || 'Error';
+    const rawMsg = err?.message || '';
+
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return isAr
+        ? 'تم رفض إذن الميكروفون من المتصفح أو النظام. فعّل الميكروفون من أيقونة القفل بجانب الرابط ثم أعد المحاولة.'
+        : 'Microphone permission was denied by browser or OS settings. Allow microphone access in site settings and retry.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return isAr
+        ? 'لم يتم العثور على ميكروفون متصل بالجهاز. تأكد من توصيل الميكروفون أو تفعيله في إعدادات النظام.'
+        : 'No microphone device found. Connect or enable a microphone in your system settings.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return isAr
+        ? 'الميكروفون مشغول بتطبيق آخر أو تعذر الوصول إليه من النظام.'
+        : 'Microphone is busy in another application or could not be accessed by hardware.';
+    }
+    if (name === 'SecurityError') {
+      return isAr
+        ? 'المتصفح منع الميكروفون لأسباب أمنية (يتطلب الاتصال عبر HTTPS أو localhost).'
+        : 'Microphone blocked by browser security policy (requires HTTPS or localhost).';
+    }
+    if (name === 'OverconstrainedError') {
+      return isAr
+        ? 'إعدادات الصوت المطلوبة غير مدعومة من جهاز الميكروفون.'
+        : 'Requested audio constraints are not supported by your microphone.';
+    }
+    return isAr
+      ? `تعذر تشغيل الميكروفون (${name}${rawMsg ? `: ${rawMsg}` : ''})`
+      : `Could not start microphone (${name}${rawMsg ? `: ${rawMsg}` : ''})`;
+  };
+
   const startRecording = async () => {
-    if (state === 'mic-denied' || state === 'timeout' || state === 'consent') return;
+    if (isStartingMicRef.current || stateRef.current === 'consent' || stateRef.current === 'processing') {
+      return;
+    }
+
+    isStartingMicRef.current = true;
     stopActiveAudio();
+    setVoiceError(null);
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      const msg = isAr
+        ? 'واجهة تسجيل الصوت غير متاحة في هذا المتصفح أو أن الصفحة لا تعمل عبر HTTPS / localhost.'
+        : 'Audio recording API is unavailable in this browser or insecure origin (HTTPS / localhost required).';
+      reportVoiceError(isAr ? 'الميكروفون غير مدعوم' : 'Microphone Unavailable', msg, { canRetryMic: true });
+      setState('mic-denied');
+      isStartingMicRef.current = false;
+      return;
+    }
+
+    if (typeof MediaRecorder === 'undefined') {
+      const msg = isAr
+        ? 'المتصفح لا يدعم ميزة MediaRecorder لتسجيل الصوت.'
+        : 'Your browser does not support MediaRecorder for audio capture.';
+      reportVoiceError(isAr ? 'متصفح غير مدعوم' : 'Unsupported Browser', msg, { canRetryMic: true });
+      setState('mic-denied');
+      isStartingMicRef.current = false;
+      return;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -361,23 +801,45 @@ export default function ClientVoiceAgent({ onNavigate }) {
         if (event.data && event.data.size > 0) audioChunksRef.current.push(event.data);
       };
 
+      mediaRecorder.onerror = (event) => {
+        const errDetail = event?.error?.message || event?.error?.name || 'Recorder error';
+        stopSpeechRecognition();
+        reportVoiceError(
+          isAr ? 'خطأ أثناء تسجيل الصوت' : 'Audio Recording Error',
+          isAr ? `حدث خطأ في مسجل الصوت: ${errDetail}` : `MediaRecorder error: ${errDetail}`,
+          { canRetryMic: true }
+        );
+        setState('ready');
+      };
+
       mediaRecorder.start();
-      recordingStartTimeRef.current = Date.now();
+      startSpeechRecognition();
       setState('listening');
-    } catch {
+    } catch (err) {
+      const detail = describeMicError(err);
+      reportVoiceError(t.micDeniedTitle, detail, { canRetryMic: true });
       setState('mic-denied');
+    } finally {
+      isStartingMicRef.current = false;
     }
   };
 
   const stopRecording = () => {
-    if (state !== 'listening') return;
+    if (stateRef.current !== 'listening') return;
+
+    stopSpeechRecognition();
+    const capturedText = [finalTranscriptRef.current, interimTranscriptRef.current]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    setLiveTranscript('');
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.onstop = () => {
         const audioBlob = new Blob(audioChunksRef.current, {
-          type: mediaRecorderRef.current.mimeType || 'audio/webm'
+          type: mediaRecorderRef.current?.mimeType || 'audio/webm',
         });
-        sendVoiceToN8n(audioBlob);
+        sendVoiceToN8n(audioBlob, capturedText);
       };
       mediaRecorderRef.current.stop();
     } else {
@@ -390,26 +852,58 @@ export default function ClientVoiceAgent({ onNavigate }) {
     }
   };
 
-  const handleMicButtonClick = () => {
-    if (state === 'ready') startRecording();
-    else if (state === 'listening') stopRecording();
-    else if (state === 'speaking') { stopActiveAudio(); setState('ready'); }
-  };
+  const handleMicPointerDown = (e) => {
+    if (e.button && e.button !== 0) return;
+    clearTimeout(holdTimerRef.current);
+    isHoldingRef.current = false;
 
-  const handleMicMouseDown = () => {
-    if (state === 'ready') {
-      isHoldingRef.current = true;
-      startRecording();
+    if (stateRef.current === 'ready' || stateRef.current === 'mic-denied' || stateRef.current === 'timeout') {
+      holdTimerRef.current = setTimeout(() => {
+        isHoldingRef.current = true;
+        startRecording();
+      }, 320);
     }
   };
 
-  const handleMicMouseUp = () => {
-    if (isHoldingRef.current && state === 'listening') {
-      const duration = Date.now() - recordingStartTimeRef.current;
+  const handleMicPointerUp = () => {
+    clearTimeout(holdTimerRef.current);
+    if (isHoldingRef.current) {
       isHoldingRef.current = false;
-      if (duration > 600) stopRecording();
+      if (stateRef.current === 'listening') {
+        justStoppedByHoldRef.current = true;
+        stopRecording();
+      }
     }
   };
+
+  const handleMicButtonClick = () => {
+    if (justStoppedByHoldRef.current) {
+      justStoppedByHoldRef.current = false;
+      return;
+    }
+
+    if (state === 'ready' || state === 'mic-denied' || state === 'timeout') {
+      startRecording();
+    } else if (state === 'listening') {
+      stopRecording();
+    } else if (state === 'speaking') {
+      stopActiveAudio();
+      setState('ready');
+    } else if (state === 'processing') {
+      showClientToast(ui.processingAudioMsg);
+    }
+  };
+
+  const hasStatusError =
+    !isOnline || state === 'mic-denied' || state === 'timeout' || Boolean(voiceError);
+
+  const statusText = !isOnline
+    ? isAr
+      ? '• خطأ في الاتصال · لا يوجد اتصال بالإنترنت'
+      : '• Connection Error · Offline'
+    : voiceError && state === 'ready'
+      ? `• ${isAr ? 'خطأ' : 'Error'}: ${voiceError.title}`
+      : t.statusLines[state] || t.statusLines['ready'];
 
   return (
     <div className={`client-app-container ${isAr ? 'lang-ar' : ''}`} dir={isAr ? 'rtl' : 'ltr'}>
@@ -434,7 +928,10 @@ export default function ClientVoiceAgent({ onNavigate }) {
               className="client-admin-link"
               title="Open Clinic Admin Dashboard"
               onClick={(e) => {
-                if (onNavigate) { e.preventDefault(); onNavigate('/admin'); }
+                if (onNavigate) {
+                  e.preventDefault();
+                  onNavigate('/admin');
+                }
               }}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
@@ -445,8 +942,12 @@ export default function ClientVoiceAgent({ onNavigate }) {
             </a>
 
             <div className="lang-pill">
-              <button type="button" className={`lang-pill-btn ${isAr ? 'active' : ''}`} onClick={() => setLang('ar')}>العربية</button>
-              <button type="button" className={`lang-pill-btn ${!isAr ? 'active' : ''}`} onClick={() => setLang('en')}>English</button>
+              <button type="button" className={`lang-pill-btn ${isAr ? 'active' : ''}`} onClick={() => setLang('ar')}>
+                العربية
+              </button>
+              <button type="button" className={`lang-pill-btn ${!isAr ? 'active' : ''}`} onClick={() => setLang('en')}>
+                English
+              </button>
             </div>
           </div>
         </nav>
@@ -480,6 +981,7 @@ export default function ClientVoiceAgent({ onNavigate }) {
                     </div>
                   </div>
                 ))}
+
                 {state === 'processing' && (
                   <div className="bubble-wrap-ai">
                     <span className="bubble-sender-ai">{t.aiSender}</span>
@@ -508,9 +1010,55 @@ export default function ClientVoiceAgent({ onNavigate }) {
               </div>
             )}
 
+            {state === 'listening' && (
+              <div className="live-transcription-card">
+                <span className="lt-badge">{ui.listeningLiveLabel}</span>
+                <div className="lt-text">
+                  {liveTranscript || (isAr ? 'تفضل بالحديث الآن...' : 'Speak now...')}
+                  <span className="lt-cursor"></span>
+                </div>
+              </div>
+            )}
+
+            {voiceError && state !== 'mic-denied' && (
+              <div className="voice-error-banner" role="alert">
+                <div className="voice-error-banner-head">
+                  <span className="voice-error-banner-title">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#DC2626" strokeWidth="2.3">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="12" y1="8" x2="12" y2="12"></line>
+                      <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                    </svg>
+                    <span>{voiceError.title}</span>
+                  </span>
+                </div>
+                <p className="voice-error-banner-msg">{voiceError.message}</p>
+                <div className="voice-error-banner-actions">
+                  <button
+                    type="button"
+                    className="voice-error-btn-retry"
+                    onClick={() => {
+                      setVoiceError(null);
+                      setState('ready');
+                      startRecording();
+                    }}
+                  >
+                    {ui.errorRetry}
+                  </button>
+                  <button
+                    type="button"
+                    className="voice-error-btn-dismiss"
+                    onClick={() => setVoiceError(null)}
+                  >
+                    {ui.errorDismiss}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {state === 'mic-denied' && (
               <div>
-                <div className="state-alert-card error">
+                <div className="state-alert-card error" role="alert">
                   <div className="alert-icon-wrap">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <line x1="1" y1="1" x2="23" y2="23"></line>
@@ -521,18 +1069,28 @@ export default function ClientVoiceAgent({ onNavigate }) {
                     </svg>
                   </div>
                   <div className="alert-text-wrap">
-                    <strong className="alert-title-strong">{t.micDeniedTitle}</strong>
-                    <p className="alert-desc-sub">{t.micDeniedDesc}</p>
+                    <strong className="alert-title-strong">{voiceError?.title || t.micDeniedTitle}</strong>
+                    <p className="alert-desc-sub">{voiceError?.message || t.micDeniedDesc}</p>
                   </div>
                 </div>
 
                 <div className="instructions-card">
                   <h3 className="instructions-title">{t.howToTitle}</h3>
                   <ol className="instructions-list">
-                    {t.howToList.map((step, idx) => (<li key={idx}>{step}</li>))}
+                    {t.howToList.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
                   </ol>
                   <span className="instructions-hint">{t.howToHint}</span>
-                  <button type="button" className="btn-reload-page" onClick={() => setState('ready')}>
+                  <button
+                    type="button"
+                    className="btn-reload-page"
+                    onClick={() => {
+                      setVoiceError(null);
+                      setState('ready');
+                      startRecording();
+                    }}
+                  >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
                       <polyline points="23 4 23 10 17 10"></polyline>
                       <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
@@ -548,14 +1106,17 @@ export default function ClientVoiceAgent({ onNavigate }) {
                 <div className="timeout-card-block">
                   <div className="timeout-head">
                     <div className="alert-text-wrap">
-                      <strong className="alert-title-strong">{t.timeoutTitle}</strong>
-                      <p className="alert-desc-sub">{t.timeoutDesc}</p>
+                      <strong className="alert-title-strong">{voiceError?.title || t.timeoutTitle}</strong>
+                      <p className="alert-desc-sub">{voiceError?.message || t.timeoutDesc}</p>
                     </div>
                   </div>
                   <button
                     type="button"
                     className="btn-retry-conn"
-                    onClick={() => { setState('processing'); setTimeout(() => setState('ready'), 1000); }}
+                    onClick={() => {
+                      setVoiceError(null);
+                      setState('ready');
+                    }}
                   >
                     <span>{t.retryBtn}</span>
                   </button>
@@ -567,9 +1128,9 @@ export default function ClientVoiceAgent({ onNavigate }) {
         </div>
 
         <footer className="client-footer-control">
-          <div className={`voice-status-line ${state === 'timeout' || state === 'mic-denied' ? 'disconnected' : ''}`}>
+          <div className={`voice-status-line ${hasStatusError ? 'disconnected error' : ''}`}>
             <span className="dot"></span>
-            <span>{t.statusLines[state] || t.statusLines['ready']}</span>
+            <span>{statusText}</span>
           </div>
 
           {(state === 'listening' || state === 'speaking') && (
@@ -593,10 +1154,9 @@ export default function ClientVoiceAgent({ onNavigate }) {
             <button
               type="button"
               className={`mic-circle-btn ${state === 'mic-denied' || state === 'timeout' ? 'disabled' : ''} ${state === 'processing' ? 'processing' : ''}`}
-              onMouseDown={handleMicMouseDown}
-              onMouseUp={handleMicMouseUp}
-              onTouchStart={handleMicMouseDown}
-              onTouchEnd={handleMicMouseUp}
+              onPointerDown={handleMicPointerDown}
+              onPointerUp={handleMicPointerUp}
+              onPointerCancel={handleMicPointerUp}
               onClick={handleMicButtonClick}
               title={ui.micButtonTitle}
             >
@@ -607,7 +1167,7 @@ export default function ClientVoiceAgent({ onNavigate }) {
                   <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
                 </svg>
               ) : state === 'mic-denied' || state === 'timeout' ? (
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" strokeWidth="2.2">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#EF4444" strokeWidth="2.2">
                   <line x1="1" y1="1" x2="23" y2="23"></line>
                   <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path>
                   <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path>
@@ -698,8 +1258,17 @@ export default function ClientVoiceAgent({ onNavigate }) {
                     <line x1="12" y1="19" x2="12" y2="22" />
                   </svg>
                   <span>{t.agreeBtn}</span>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
-                    style={{ transform: isAr ? 'rotate(180deg)' : 'none', opacity: 0.85, marginInlineStart: 'auto' }}>
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ transform: isAr ? 'rotate(180deg)' : 'none', opacity: 0.85, marginInlineStart: 'auto' }}
+                  >
                     <line x1="5" y1="12" x2="19" y2="12"></line>
                     <polyline points="12 5 19 12 12 19"></polyline>
                   </svg>
@@ -716,7 +1285,15 @@ export default function ClientVoiceAgent({ onNavigate }) {
               </div>
 
               <div className="consent-footer-link">
-                <a href="/privacy" onClick={(e) => { if (onNavigate) { e.preventDefault(); onNavigate('/privacy'); } }}>
+                <a
+                  href="/privacy"
+                  onClick={(e) => {
+                    if (onNavigate) {
+                      e.preventDefault();
+                      onNavigate('/privacy');
+                    }
+                  }}
+                >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="12" y1="16" x2="12" y2="12"></line>
@@ -755,8 +1332,16 @@ export default function ClientVoiceAgent({ onNavigate }) {
         )}
 
         <div className="qa-toast" style={{ display: clientToastVisible ? 'flex' : 'none' }}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="20 6 9 17 4 12"></polyline>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={voiceError ? '#F87171' : '#2DD4BF'} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            {voiceError ? (
+              <>
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </>
+            ) : (
+              <polyline points="20 6 9 17 4 12"></polyline>
+            )}
           </svg>
           <span>{clientToast}</span>
         </div>

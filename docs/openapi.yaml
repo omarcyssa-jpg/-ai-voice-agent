@@ -1,0 +1,299 @@
+openapi: 3.0.3
+info:
+  title: Afiya Clinics AI Voice Agent & Clinic Management API
+  version: 2.0.0
+  description: |
+    API specification covering Supabase PostgREST endpoints, PostgreSQL SECURITY DEFINER RPCs,
+    and the n8n AI Voice Pipeline webhook used by the Afiya Clinics web platform.
+servers:
+  - url: https://bdbnenxbvbecotlocbmp.supabase.co/rest/v1
+    description: Supabase PostgREST Production API
+  - url: http://localhost:5678
+    description: n8n Voice Webhook Engine (Local/Staging)
+
+components:
+  securitySchemes:
+    SupabaseApiKey:
+      type: apiKey
+      in: header
+      name: apikey
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    BookAppointmentRequest:
+      type: object
+      required:
+        - p_customer
+        - p_specialty
+        - p_preferred_date
+        - p_preferred_time
+      properties:
+        p_customer:
+          type: string
+          example: "أحمد العتيبي"
+        p_customer_en:
+          type: string
+          example: "Ahmad Al-Otaibi"
+        p_phone:
+          type: string
+          example: "0551234567"
+        p_specialty:
+          type: string
+          enum: [Dental, Dermatology, General, Cardiology, Cosmetic, Pharmacy]
+        p_specialty_ar:
+          type: string
+          example: "طب الأسنان"
+        p_preferred_date:
+          type: string
+          example: "2026-12-03"
+        p_preferred_time:
+          type: string
+          example: "10:00 AM"
+        p_request:
+          type: string
+        p_priority:
+          type: string
+          enum: [urgent, high, normal]
+        p_channel:
+          type: string
+          example: "voice"
+        p_doctor_id:
+          type: string
+          format: uuid
+          nullable: true
+
+    AuthenticateAdminRequest:
+      type: object
+      required: [p_email, p_password]
+      properties:
+        p_email:
+          type: string
+          format: email
+        p_password:
+          type: string
+          format: password
+
+    SlotAvailabilityRequest:
+      type: object
+      required: [p_specialty, p_preferred_date, p_preferred_time]
+      properties:
+        p_specialty:
+          type: string
+        p_preferred_date:
+          type: string
+        p_preferred_time:
+          type: string
+
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: "23505"
+        message:
+          type: string
+
+paths:
+  /rpc/book_appointment:
+    post:
+      summary: Atomic double-booking-safe appointment reservation
+      description: |
+        Locks an available active doctor in the requested clinic/specialty using FOR UPDATE SKIP LOCKED
+        and inserts a new appointment into tasks. Raises PostgreSQL 23505 on slot conflict.
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookAppointmentRequest'
+      responses:
+        '200':
+          description: Appointment booked and doctor assigned
+        '409':
+          description: Double-booking conflict or no available doctors (SQLSTATE 23505)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rpc/check_slot_availability:
+    post:
+      summary: Check real-time slot availability for a specialty
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlotAvailabilityRequest'
+      responses:
+        '200':
+          description: Availability summary with total and open doctors count
+
+  /rpc/authenticate_admin:
+    post:
+      summary: Authenticate clinic administrator with bcrypt verification and brute-force lockout
+      description: Verifies credentials against pgcrypto bcrypt hashes, enforces 5-attempt lockout for 15 minutes, and issues an 8-hour SHA-256 hashed session token stored in admin_sessions.
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthenticateAdminRequest'
+      responses:
+        '200':
+          description: Authentication result JSON containing session_token, expires_at, and safe profile fields
+
+  /rpc/logout_admin:
+    post:
+      summary: Revoke an active admin session token
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_session_token]
+              properties:
+                p_session_token:
+                  type: string
+      responses:
+        '200':
+          description: Session revoked
+
+  /rpc/admin_list_doctors:
+    post:
+      summary: List all doctors including paused doctors for verified admin session
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_session_token]
+              properties:
+                p_session_token:
+                  type: string
+      responses:
+        '200':
+          description: Array of doctors joined with clinics
+        '403':
+          description: Unauthorized admin session (SQLSTATE 42501)
+
+  /rpc/admin_toggle_doctor:
+    post:
+      summary: Soft-pause or activate a doctor (is_active) preserving appointment history
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_session_token, p_doctor_id, p_is_active]
+              properties:
+                p_session_token:
+                  type: string
+                p_doctor_id:
+                  type: string
+                  format: uuid
+                p_is_active:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated doctor record
+
+  /rpc/purge_patient_records:
+    post:
+      summary: PDPL Right-to-Erasure purge by phone, national ID, or task ID
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_session_token, p_identifier]
+              properties:
+                p_session_token:
+                  type: string
+                p_identifier:
+                  type: string
+      responses:
+        '200':
+          description: Deletion count JSON
+
+  /clinics:
+    get:
+      summary: List active clinics (enforced by RLS is_active = true)
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      responses:
+        '200':
+          description: Active clinics list
+
+  /doctors:
+    get:
+      summary: List active doctors (enforced by RLS is_active = true)
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      responses:
+        '200':
+          description: Active doctors list
+
+  /tasks:
+    get:
+      summary: List tasks with joined doctor info
+      security:
+        - SupabaseApiKey: []
+          BearerAuth: []
+      responses:
+        '200':
+          description: List of appointment and callback tasks
+
+  /webhook/voice-agent:
+    post:
+      summary: n8n Voice AI Pipeline Endpoint
+      description: Accepts multipart/form-data containing recorded WebM audio and language preference.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                data:
+                  type: string
+                  format: binary
+                file:
+                  type: string
+                  format: binary
+                lang:
+                  type: string
+                  enum: [ar, en]
+      responses:
+        '200':
+          description: AI reply text, synthesized base64/URL audio, and optional booked task object

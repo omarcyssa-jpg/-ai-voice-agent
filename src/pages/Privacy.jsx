@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { useTasks } from '../context/TaskContext';
+import { privacyService } from '../services/supabase';
 import AdminSidebar from '../components/AdminSidebar';
 import AdminHeader from '../components/AdminHeader';
 
 export default function Privacy({ onNavigate }) {
-  const { isAr, t } = useLanguage();
+  const { isAr } = useLanguage();
+  const { fetchTasksFromSupabase } = useTasks();
   const [consent, setConsent] = useState(() => localStorage.getItem('afiya_privacy_consent') !== 'false');
   const [retention, setRetention] = useState(() => localStorage.getItem('afiya_privacy_retention') || '90');
   const [redact, setRedact] = useState(() => localStorage.getItem('afiya_privacy_redact') !== 'false');
   const [erasureValue, setErasureValue] = useState('');
+  const [isPurging, setIsPurging] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
   const toastTimer = useRef(null);
@@ -40,23 +44,42 @@ export default function Privacy({ onNavigate }) {
     }
   };
 
-  const handleErasure = () => {
+  const handleErasure = async () => {
     const val = erasureValue.trim();
     if (!val) {
-      alert(isAr ? 'فضلاً أدخل رقم الجوال أو الهوية الوطنية للمريض' : 'Please enter patient mobile or National ID');
+      showToast(isAr ? 'فضلاً أدخل رقم الجوال أو رقم الموعد للمريض' : 'Please enter patient phone or task ID');
       return;
     }
-    if (confirm(isAr ? `هل أنت متأكد من رغبتك في حذف وحجب كافة التسجيلات والبيانات للمراجع (${val}) نهائياً؟` : `Purge all recordings and records for (${val})?`)) {
-      setErasureValue('');
-      showToast(isAr ? `تم حذف وحجب كافة سجلات المراجع (${val}) بنجاح.` : `Records for (${val}) permanently purged.`);
+    if (!confirm(isAr ? `هل أنت متأكد من رغبتك في حذف كافة بيانات وسجلات المراجع (${val}) من قاعدة البيانات نهائياً؟` : `Permanently delete all database records for (${val})?`)) {
+      return;
+    }
+
+    setIsPurging(true);
+    try {
+      const res = await privacyService.purgePatientRecords(val);
+      if (res && res.success) {
+        const count = res.deleted_count ?? 0;
+        setErasureValue('');
+        await fetchTasksFromSupabase();
+        showToast(
+          isAr
+            ? `تم مسح (${count}) سجل مرتبط بالمعرف (${val}) من قاعدة البيانات نهائياً.`
+            : `Permanently purged ${count} record(s) for (${val}).`
+        );
+      } else {
+        showToast(res?.error || (isAr ? 'تعذر تنفيذ الحذف في قاعدة البيانات' : 'Database purge failed'));
+      }
+    } finally {
+      setIsPurging(false);
     }
   };
 
   const handleAddStaff = () => {
-    const email = prompt(isAr ? 'أدخل البريد الإلكتروني لموظف العيادة المصرح له:' : 'Enter authorized clinic staff email:');
-    if (email) {
-      showToast(isAr ? `تم إرسال دعوة الانضمام والصلاحيات إلى ${email}` : `Invitation sent to ${email}`);
-    }
+    showToast(
+      isAr
+        ? 'لإضافة موظف جديد بصلاحية مشفرة، استخدم دالة SQL أو لوحة Supabase Authentication.'
+        : 'To provision encrypted staff access, add the user in Supabase.'
+    );
   };
 
   return (
@@ -327,19 +350,47 @@ export default function Privacy({ onNavigate }) {
                     <input
                       type="text"
                       className="form-input-exact"
-                      placeholder={isAr ? 'أدخل رقم جوال المريض أو هويته' : 'Enter mobile or National ID'}
+                      placeholder={isAr ? 'أدخل رقم جوال المريض أو رقم الموعد' : 'Enter mobile or Task ID'}
                       value={erasureValue}
                       onChange={(e) => setErasureValue(e.target.value)}
                     />
-                    <button type="button" className="btn btn-outline" style={{ whiteSpace: 'nowrap' }} onClick={handleErasure}>
-                      {isAr ? 'مسح وحجب نهائي' : 'Purge Records'}
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      style={{ whiteSpace: 'nowrap' }}
+                      disabled={isPurging}
+                      onClick={handleErasure}
+                    >
+                      {isPurging
+                        ? isAr ? 'جاري المسح...' : 'Purging...'
+                        : isAr ? 'مسح وحجب نهائي' : 'Purge Records'}
                     </button>
                   </div>
                 </div>
 
                 <div className="form-footer-actions">
-                  <button type="button" className="btn btn-outline" onClick={() => showToast(isAr ? 'تم تصدير سجل الامتثال' : 'Exported audit log')}>
-                    {isAr ? 'تصدير تقرير الامتثال PDF' : 'Export PDF Audit'}
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      const auditPayload = {
+                        generated_at: new Date().toISOString(),
+                        consent_disclosure_enabled: consent,
+                        retention_days: Number(retention),
+                        pii_redaction_enabled: redact,
+                        compliance_framework: 'Saudi PDPL',
+                      };
+                      const blob = new Blob([JSON.stringify(auditPayload, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `afiya-pdpl-audit-${new Date().toISOString().slice(0, 10)}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      showToast(isAr ? 'تم تحميل تقرير الامتثال بنجاح' : 'Compliance audit downloaded');
+                    }}
+                  >
+                    {isAr ? 'تصدير سجل الامتثال JSON' : 'Export Compliance Audit'}
                   </button>
                   <button type="button" className="btn btn-primary" onClick={handleSave}>
                     {isAr ? 'حفظ السياسات ✓' : 'Save Policies ✓'}
